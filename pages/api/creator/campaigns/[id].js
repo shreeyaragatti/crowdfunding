@@ -16,6 +16,13 @@ function canAccess(profile, campaign) {
   return profile.role === "admin" || campaign.creator_id === profile.id;
 }
 
+async function signDocument(document) {
+  const { data } = await supabaseAdmin.storage
+    .from("campaign-documents")
+    .createSignedUrl(document.document_path, 3600);
+  return { ...document, signedUrl: data?.signedUrl || null };
+}
+
 export default async function handler(req, res) {
   const id = req.query.id;
   if (!id) {
@@ -80,7 +87,7 @@ export default async function handler(req, res) {
 
     res.status(200).json({
       campaign: serializeCampaign(campaign),
-      documents: documents || [],
+      documents: await Promise.all((documents || []).map(signDocument)),
       donations: (donations || []).map(serializeDonation),
       reviewEvents: events || [],
     });

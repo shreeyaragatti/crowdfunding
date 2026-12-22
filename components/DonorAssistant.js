@@ -198,7 +198,7 @@ export default function DonorAssistant({ campaignAddress }) {
                   </Text>
                   {reply.type === "assistant" && !reply.configured && (
                     <Text fontSize="xs" color={muted} mt={2} fontStyle="italic">
-                      (OpenRouter not configured - using fallback response)
+                      (Live AI unavailable - using local campaign guidance)
                     </Text>
                   )}
                 </Box>

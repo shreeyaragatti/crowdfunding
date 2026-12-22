@@ -16,7 +16,7 @@ export default async function handler(req, res) {
     return;
   }
 
-  const { contractAddress, transactionHash } = req.body || {};
+  const { contractAddress, transactionHash, creatorAddress } = req.body || {};
   if (!contractAddress || !transactionHash) {
     res.status(400).json({ error: "contractAddress and transactionHash are required." });
     return;
@@ -27,6 +27,10 @@ export default async function handler(req, res) {
   }
   if (!/^0x[a-fA-F0-9]{64}$/.test(String(transactionHash))) {
     res.status(400).json({ error: "transactionHash must be a valid Ethereum transaction hash." });
+    return;
+  }
+  if (creatorAddress && !/^0x[a-fA-F0-9]{40}$/.test(String(creatorAddress))) {
+    res.status(400).json({ error: "creatorAddress must be a valid Ethereum address." });
     return;
   }
 
@@ -48,14 +52,20 @@ export default async function handler(req, res) {
     return;
   }
 
+  const resolvedCreatorAddress = creatorAddress
+    ? String(creatorAddress)
+    : context.profile.wallet_address || campaign.creator_address || null;
+  const now = new Date().toISOString();
+
   const { data: updated, error: updateError } = await supabaseAdmin
     .from("campaign_metadata")
     .update({
       contract_address: String(contractAddress),
       transaction_hash: String(transactionHash),
+      creator_address: resolvedCreatorAddress,
       status: "published",
-      published_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      published_at: now,
+      updated_at: now,
     })
     .eq("id", id)
     .select()
@@ -63,6 +73,16 @@ export default async function handler(req, res) {
   if (updateError) {
     res.status(500).json({ error: updateError.message });
     return;
+  }
+
+  if (
+    resolvedCreatorAddress &&
+    context.profile.wallet_address !== resolvedCreatorAddress
+  ) {
+    await supabaseAdmin
+      .from("profiles")
+      .update({ wallet_address: resolvedCreatorAddress, updated_at: now })
+      .eq("id", context.profile.id);
   }
 
   await supabaseAdmin.from("campaign_review_events").insert({

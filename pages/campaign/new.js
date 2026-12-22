@@ -36,14 +36,15 @@ function NewCampaignForm() {
   const {
     handleSubmit,
     register,
+    watch,
     formState: { isSubmitting, errors },
   } = useForm({ mode: "onChange" });
   const imageFileField = register("imageFile");
   const router = useRouter();
   const [error, setError] = useState("");
   const toast = useToast();
-  const [minContriInUSD, setMinContriInUSD] = useState();
-  const [targetInUSD, setTargetInUSD] = useState();
+  const minimumContributionValue = watch("minimumContribution");
+  const targetValue = watch("target");
   const [ETHPrice, setETHPrice] = useState(0);
   const [imagePreview, setImagePreview] = useState("");
   const [selectedImageName, setSelectedImageName] = useState("");
@@ -183,12 +184,13 @@ function NewCampaignForm() {
                       step="any"
                       {...register("minimumContribution", { required: true })}
                       isDisabled={isSubmitting}
-                      onChange={(e) => setMinContriInUSD(Math.abs(e.target.value))}
                     />
                     <InputRightAddon children="ETH" />
                   </InputGroup>
-                  {minContriInUSD ? (
-                    <FormHelperText>~$ {getETHPriceInUSD(ETHPrice, minContriInUSD)}</FormHelperText>
+                  {minimumContributionValue ? (
+                    <FormHelperText>
+                      ~$ {getETHPriceInUSD(ETHPrice, Math.abs(Number(minimumContributionValue) || 0))}
+                    </FormHelperText>
                   ) : null}
                 </FormControl>
                 <FormControl id="campaignName">
@@ -270,11 +272,14 @@ function NewCampaignForm() {
                       step="any"
                       {...register("target", { required: true })}
                       isDisabled={isSubmitting}
-                      onChange={(e) => setTargetInUSD(Math.abs(e.target.value))}
                     />
                     <InputRightAddon children="ETH" />
                   </InputGroup>
-                  {targetInUSD ? <FormHelperText>~$ {getETHPriceInUSD(ETHPrice, targetInUSD)}</FormHelperText> : null}
+                  {targetValue ? (
+                    <FormHelperText>
+                      ~$ {getETHPriceInUSD(ETHPrice, Math.abs(Number(targetValue) || 0))}
+                    </FormHelperText>
+                  ) : null}
                 </FormControl>
 
                 {error ? (

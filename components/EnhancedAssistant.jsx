@@ -211,7 +211,7 @@ export default function EnhancedAssistant({ campaignAddress, isDarkMode }) {
                   </Text>
                   {reply.type === "assistant" && !reply.configured && (
                     <Text fontSize="xs" color={muted} mt={2} fontStyle="italic">
-                      (OpenRouter not configured - using fallback response)
+                      (Live AI unavailable - using local campaign guidance)
                     </Text>
                   )}
                 </Box>

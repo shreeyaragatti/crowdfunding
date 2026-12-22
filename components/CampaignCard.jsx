@@ -17,6 +17,21 @@ import { FaHandshake } from "react-icons/fa";
 import web3 from "../smart-contract/web3";
 import { getWEIPriceInUSD } from "../lib/getETHPrice";
 
+const formatEthAmount = (wei) => {
+  const value = Number(web3.utils.fromWei(wei || "0", "ether"));
+  if (!Number.isFinite(value)) return "0";
+  return value.toLocaleString(undefined, { maximumFractionDigits: 6 });
+};
+
+const formatProgressPercent = (percent) => {
+  if (!Number.isFinite(percent) || percent <= 0) return "0%";
+  if (percent >= 100) return "100%";
+  if (percent < 0.01) return "<0.01%";
+  if (percent < 1) return `${percent.toFixed(2)}%`;
+  if (percent < 10) return `${percent.toFixed(1)}%`;
+  return `${percent.toFixed(0)}%`;
+};
+
 export default function CampaignCard({
   id,
   name,
@@ -26,8 +41,8 @@ export default function CampaignCard({
   balance,
   target,
   ethPrice,
-  proofCount,
-  donorCount,
+  proofCount = 0,
+  donorCount = 0,
 }) {
   const bgColor = useColorModeValue("white", "gray.800");
   const progressColor = "teal";
@@ -36,6 +51,7 @@ export default function CampaignCard({
     "0px 12px 24px rgba(0, 0, 0, 0.5)"
   );
   const borderColor = useColorModeValue("gray.200", "gray.600");
+  const tooltipBg = useColorModeValue("white", "gray.700");
 
   const balanceEth = web3.utils.fromWei(balance || "0", "ether");
   const targetEth = web3.utils.fromWei(target || "0", "ether");
@@ -69,7 +85,7 @@ export default function CampaignCard({
         {/* Image Container */}
         <Box height="200px" position="relative" overflow="hidden">
           <Image
-            src={imageURL}
+            src={imageURL || "/no-requests.svg"}
             alt={`Picture of ${name}`}
             fallbackSrc="/no-requests.svg"
             objectFit="cover"
@@ -124,7 +140,7 @@ export default function CampaignCard({
                 by {creatorId?.slice(0, 8)}...
               </Text>
             </Box>
-            <Tooltip label="Contribute to this campaign" bg={useColorModeValue("white", "gray.700")} placement="top">
+            <Tooltip label="Contribute to this campaign" bg={tooltipBg} placement="top">
               <chakra.a display="flex">
                 <Icon as={FaHandshake} h={6} w={6} color={progressColor + ".400"} flexShrink={0} />
               </chakra.a>
@@ -149,7 +165,7 @@ export default function CampaignCard({
             <Flex justify="space-between" align="center">
               <Box>
                 <Text fontSize="lg" fontWeight="bold">
-                  {balanceEth}
+                  {formatEthAmount(balance)} ETH
                 </Text>
                 <Text fontSize="xs" color="gray.500">
                   ${balanceUSD}
@@ -157,7 +173,7 @@ export default function CampaignCard({
               </Box>
               <Box textAlign="right">
                 <Text fontSize="lg" fontWeight="bold">
-                  {targetEth} ETH
+                  {formatEthAmount(target)} ETH
                 </Text>
                 <Text fontSize="xs" color="gray.500" fontWeight="normal">
                   ${targetUSD}
@@ -173,7 +189,7 @@ export default function CampaignCard({
                 Progress
               </Text>
               <Text fontSize="xs" fontWeight="bold" color={progressColor + ".500"}>
-                {progressPercent.toFixed(0)}%
+                {formatProgressPercent(progressPercent)}
               </Text>
             </Flex>
             <Progress value={progressPercent} colorScheme={progressColor} size="sm" rounded="full" />

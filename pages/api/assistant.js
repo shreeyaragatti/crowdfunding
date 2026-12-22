@@ -4,9 +4,11 @@ import {
   serializeDonation,
   serializeProof,
 } from "../../lib/campaignSerializers";
+import { rankCampaigns } from "../../lib/campaignRecommendations";
+import { loadHomeCampaigns } from "../../lib/campaignSummaries";
 
 const fallbackReply =
-  "I can help you compare campaigns, understand proof updates, and decide where to donate. Configure OPENROUTER_API_KEY in .env to enable live AI responses.";
+  "I can help you compare campaigns, understand proof updates, and decide where to donate. No published campaigns are available yet, or live AI is not configured.";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -15,48 +17,68 @@ export default async function handler(req, res) {
     return;
   }
 
+  const { message, campaignAddress, interest } = req.body || {};
+
+  if (!message || String(message).trim().length < 2) {
+    res.status(400).json({ error: "Ask a question first." });
+    return;
+  }
+
+  const trimmedMessage = String(message).trim();
+  const recommendationInterest =
+    typeof interest === "string" && interest.trim()
+      ? interest.trim()
+      : trimmedMessage;
+
+  let context;
   try {
-    const { message, campaignAddress } = req.body || {};
+    context = await getAssistantContext(campaignAddress);
+  } catch (contextError) {
+    console.error("Assistant context error:", contextError);
+    context = { campaigns: [], proofs: [], donations: [] };
+  }
 
-    if (!message || String(message).trim().length < 2) {
-      res.status(400).json({ error: "Ask a question first." });
-      return;
-    }
+  const fallbackResponse = () =>
+    buildFallbackResponse(trimmedMessage, context, recommendationInterest);
 
-    const context = await getAssistantContext(campaignAddress);
-    const apiKey = process.env.OPENROUTER_API_KEY;
-    const model = process.env.OPENROUTER_MODEL || "gpt-4o-mini";
-    const apiHost = normalizeOpenRouterHost(process.env.OPENROUTER_API_HOST || "https://openrouter.ai/api");
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) {
+    res.status(200).json(fallbackResponse());
+    return;
+  }
 
-    if (!apiKey) {
-      res.status(200).json({
-        reply: buildFallbackReply(message, context),
-        configured: false,
-      });
-      return;
-    }
+  const model = normalizeModelId(
+    process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini"
+  );
+  const apiHost = normalizeOpenRouterHost(
+    process.env.OPENROUTER_API_HOST || "https://openrouter.ai/api"
+  );
 
+  try {
     const url = buildOpenRouterUrl(apiHost);
-    console.log("OpenRouter request URL:", url);
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: "user",
+              content: buildPrompt(trimmedMessage, context),
+            },
+          ],
+          temperature: 0.4,
+          max_tokens: 500,
+        }),
       },
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: "user",
-            content: buildPrompt(message, context),
-          },
-        ],
-        temperature: 0.4,
-        max_tokens: 500,
-      }),
-    });
+      25000
+    );
 
     const rawBody = await response.text();
     let payload;
@@ -64,10 +86,7 @@ export default async function handler(req, res) {
     try {
       payload = rawBody ? JSON.parse(rawBody) : {};
     } catch (parseError) {
-      const snippet = rawBody
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 300);
+      const snippet = rawBody.replace(/\s+/g, " ").trim().slice(0, 300);
       console.error("OpenRouter non-JSON body snippet:", snippet);
       throw new Error(
         `OpenRouter returned non-JSON response [status ${response.status}]` +
@@ -76,26 +95,83 @@ export default async function handler(req, res) {
     }
 
     if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        console.error(
+          "OpenRouter rejected OPENROUTER_API_KEY. Replace it with a valid key from https://openrouter.ai/keys."
+        );
+      }
       throw new Error(
-        payload.error?.message || payload.detail || `OpenRouter request failed with status ${response.status}`
+        payload.error?.message ||
+          payload.detail ||
+          `OpenRouter request failed with status ${response.status}`
       );
     }
 
     const reply =
       payload.choices?.[0]?.message?.content?.trim() || fallbackReply;
 
-    res.status(200).json({ reply, configured: true });
-  } catch (error) {
-    console.error("Assistant error:", error);
-    res.status(500).json({
-      error: error.message || "Assistant could not respond right now.",
+    res.status(200).json({
+      reply,
+      configured: true,
+      recommendations: getPublicRecommendations(
+        context.campaigns,
+        recommendationInterest
+      ),
     });
+  } catch (error) {
+    console.error("Assistant AI error:", error);
+    // Keep the donor experience working by returning locally matched
+    // campaigns instead of a 500 when the AI provider is unavailable.
+    res.status(200).json(fallbackResponse());
   }
+}
+
+function getPublicRecommendations(campaigns, interest) {
+  return rankCampaigns(campaigns, interest, 6).map((campaign) => {
+    // reviewNotes and rejectionReason are admin-only fields.
+    const { reviewNotes, rejectionReason, ...publicCampaign } = campaign;
+    return publicCampaign;
+  });
+}
+
+function buildFallbackResponse(message, context, interest) {
+  const recommendations = getPublicRecommendations(context.campaigns, interest);
+
+  return {
+    reply: buildFallbackReply(message, context, interest, recommendations),
+    configured: false,
+    warning:
+      "Live AI is unavailable right now. These matches are based on saved campaign details.",
+    recommendations,
+  };
+}
+
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function normalizeModelId(model) {
+  const value = String(model || "").trim();
+  if (!value) return "openai/gpt-4o-mini";
+  // OpenRouter expects provider-prefixed model IDs such as
+  // "openai/gpt-4o-mini". Accept the short form as well.
+  return value.includes("/") ? value : `openai/${value}`;
 }
 
 async function getAssistantContext(campaignAddress) {
   if (!supabaseAdmin) {
-    return { campaigns: [], proofs: [], donations: [] };
+    return {
+      campaigns: await loadChainCampaigns(campaignAddress),
+      proofs: [],
+      donations: [],
+    };
   }
 
   const campaignQuery = supabaseAdmin
@@ -103,7 +179,7 @@ async function getAssistantContext(campaignAddress) {
     .select("*")
     .in("status", ["published"])
     .order("created_at", { ascending: false })
-    .limit(8);
+    .limit(50);
 
   const proofQuery = supabaseAdmin
     .from("campaign_proofs")
@@ -129,11 +205,47 @@ async function getAssistantContext(campaignAddress) {
     donationQuery,
   ]);
 
+  let campaigns = (campaignsResult.data || []).map(serializeCampaign);
+  if (campaigns.length === 0) {
+    // Keep recommendations usable when saved metadata is unavailable by
+    // reading published campaigns directly from the configured chain.
+    campaigns = await loadChainCampaigns(campaignAddress);
+  }
+
   return {
-    campaigns: (campaignsResult.data || []).map(serializeCampaign),
+    campaigns,
     proofs: (proofsResult.data || []).map(serializeProof),
     donations: (donationsResult.data || []).map(serializeDonation),
   };
+}
+
+async function loadChainCampaigns(campaignAddress) {
+  try {
+    const chainCampaigns = await loadHomeCampaigns();
+    const normalizedAddress = String(campaignAddress || "").toLowerCase();
+
+    return chainCampaigns
+      .filter(
+        (campaign) =>
+          !normalizedAddress ||
+          String(campaign.address || "").toLowerCase() === normalizedAddress
+      )
+      .map((campaign) => ({
+        contractAddress: campaign.address,
+        creatorAddress: campaign.manager,
+        name: campaign.name,
+        description: campaign.description,
+        imageUrl: campaign.imageUrl,
+        targetWei: campaign.target,
+        minimumContributionWei: campaign.minimumContribution,
+        balance: campaign.balance,
+        status: "published",
+        proofCount: campaign.proofCount || 0,
+      }));
+  } catch (error) {
+    console.error("Assistant chain fallback error:", error.message);
+    return [];
+  }
 }
 
 function normalizeOpenRouterHost(host = "https://openrouter.ai/api") {
@@ -148,7 +260,9 @@ function normalizeOpenRouterHost(host = "https://openrouter.ai/api") {
 
 function buildOpenRouterUrl(apiHost) {
   const normalized = normalizeOpenRouterHost(apiHost);
-  console.log("Normalized OpenRouter host:", normalized);
+  if (normalized.match(/\/chat\/completions$/i)) {
+    return normalized;
+  }
   if (normalized.match(/\/api\/v1$/i)) {
     return `${normalized}/chat/completions`;
   }
@@ -222,7 +336,7 @@ function buildPrompt(message, context) {
   ].join("\n");
 }
 
-function buildFallbackReply(message, context) {
+function buildFallbackReply(message, context, interest, recommendations) {
   const campaigns = context.campaigns || [];
   const proofs = context.proofs || [];
 
@@ -230,15 +344,45 @@ function buildFallbackReply(message, context) {
     return fallbackReply;
   }
 
-  const campaignNames = campaigns.map((campaign) => campaign.name).join(", ");
+  if (!recommendations.length) {
+    const campaignNames = campaigns
+      .slice(0, 5)
+      .map((campaign) => campaign.name)
+      .join(", ");
+
+    const proofLine = proofs.length
+      ? `I found ${proofs.length} proof/progress update${
+          proofs.length === 1 ? "" : "s"
+        } connected to the saved campaign data.`
+      : "No proof updates are available yet, so ask the campaign creator for progress evidence before donating a large amount.";
+
+    return [
+      "Live AI is unavailable right now, but I can still use the saved campaign data.",
+      `Available campaigns: ${campaignNames}.`,
+      proofLine,
+      `I could not find a specific cause match for "${interest}". Try education, medical support, disaster relief, or community projects.`,
+    ].join(" ");
+  }
+
+  const intro =
+    recommendations.length === 1
+      ? "Live AI is unavailable right now. Based on saved campaign data, this campaign best matches your interest:"
+      : "Live AI is unavailable right now. Based on saved campaign data, these campaigns best match your interest:";
+
+  const lines = recommendations.map(
+    (campaign) => `- ${campaign.name}: ${campaign.matchReason}`
+  );
+
   const proofLine = proofs.length
-    ? `I found ${proofs.length} proof/progress update${proofs.length === 1 ? "" : "s"} connected to the current context.`
-    : "I do not see proof updates yet, so ask the campaign creator for progress evidence before donating a large amount.";
+    ? `I also found ${proofs.length} proof/progress update${
+        proofs.length === 1 ? "" : "s"
+      } connected to the current context.`
+    : "No proof updates are available yet, so ask the campaign creator for progress evidence before donating a large amount.";
 
   return [
-    "OpenRouter is not configured yet, but I can still use the saved campaign context.",
-    `Relevant campaign${campaigns.length === 1 ? "" : "s"}: ${campaignNames}.`,
+    intro,
+    ...lines,
     proofLine,
-    `For your question, "${message}", compare the campaign description, target, recent proofs, and donor activity before deciding.`,
-  ].join(" ");
+    `For "${interest}", compare each campaign's description, target, recent proofs, and donor activity before deciding.`,
+  ].join("\n");
 }

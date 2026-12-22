@@ -26,6 +26,12 @@ const users = [
     fullName: process.env.DEMO_CREATOR_NAME || "Demo Creator",
     role: "creator",
   },
+  {
+    email: process.env.SHREE_EMAIL || "shree@betterfund.test",
+    password: process.env.SHREE_PASSWORD || "BetterFund!Shree2026",
+    fullName: process.env.SHREE_NAME || "Shree",
+    role: "creator",
+  },
 ];
 
 async function ensureUser(user) {

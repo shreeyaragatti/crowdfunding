@@ -2,11 +2,12 @@ import { useState } from "react";
 import Head from "next/head";
 import { useRouter } from "next/router";
 import { Box, Button, Container, FormControl, FormLabel, Heading, Input, Stack, Text, useColorModeValue } from "@chakra-ui/react";
-import { authFetch } from "../lib/authContext";
+import { authFetch, useAuth } from "../lib/authContext";
 import supabase from "../lib/supabaseClient";
 
 export default function SignupPage() {
   const router = useRouter();
+  const { refreshProfile } = useAuth();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -40,6 +41,7 @@ export default function SignupPage() {
         setError(signInError.message);
         return;
       }
+      await refreshProfile();
     }
     router.push("/creator");
     setLoading(false);

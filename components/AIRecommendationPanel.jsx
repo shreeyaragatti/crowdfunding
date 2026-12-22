@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import NextLink from "next/link";
 import {
   Box,
@@ -12,12 +12,16 @@ import {
   useColorModeValue,
   Spinner,
   Badge,
-  VStack,
   Alert,
   AlertIcon,
   AlertDescription,
 } from "@chakra-ui/react";
 import CampaignCard from "./CampaignCard";
+import {
+  dedupeCampaigns,
+  extractNamedCampaigns,
+  rankCampaigns,
+} from "../lib/campaignRecommendations";
 
 const quickQueries = [
   "Children & education",
@@ -27,73 +31,51 @@ const quickQueries = [
   "Local community projects",
 ];
 
-function normalizeText(value) {
-  return String(value || "").toLowerCase().trim();
+function buildLocalSummary(query, count) {
+  if (!count) return "";
+  return `I found ${count} ${
+    count === 1 ? "campaign that matches" : "campaigns that match"
+  } "${query}" based on saved campaign details. Review the cards below and open a campaign to check its proofs and funding progress.`;
 }
 
-function findMatchingCampaigns(campaigns, interest) {
-  const query = normalizeText(interest);
-  if (!query || campaigns.length === 0) return [];
-
-  const terms = query
-    .split(/[^a-z0-9]+/i)
-    .filter(Boolean)
-    .slice(0, 12);
-
-  return campaigns
-    .map((campaign) => {
-      const haystack = normalizeText(
-        [
-          campaign.name,
-          campaign.description,
-          campaign.category,
-          campaign.beneficiaryType,
-          campaign.location,
-          campaign.urgencyLevel,
-        ]
-          .filter(Boolean)
-          .join(" ")
-      );
-      const score = terms.reduce(
-        (sum, term) => sum + (haystack.includes(term) ? 1 : 0),
-        0
-      );
-      return { campaign, score };
-    })
-    .filter(({ score }) => score > 0)
-    .sort((a, b) => b.score - a.score)
-    .map(({ campaign }) => campaign);
-}
-
-function extractNamedCampaigns(text, campaigns) {
-  const lower = normalizeText(text);
-  return campaigns.filter((campaign) => {
-    const campaignName = normalizeText(campaign.name);
-    return campaignName.length > 0 && lower.includes(campaignName);
-  });
-}
-
-export default function AIRecommendationPanel({ initialInterest = "", simpleQuickLinksOnly = false }) {
+export default function AIRecommendationPanel({
+  initialInterest = "",
+  simpleQuickLinksOnly = false,
+}) {
   const [campaigns, setCampaigns] = useState([]);
   const [interest, setInterest] = useState(initialInterest);
   const [summary, setSummary] = useState("");
   const [recommended, setRecommended] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
   const panelBg = useColorModeValue("white", "gray.800");
   const muted = useColorModeValue("gray.600", "gray.300");
+  const summaryBg = useColorModeValue("gray.50", "gray.900");
+  const emptyBg = useColorModeValue("gray.50", "gray.900");
+  const emptyBorder = useColorModeValue("gray.200", "gray.700");
 
   useEffect(() => {
+    let cancelled = false;
+
     async function loadCampaigns() {
       try {
         const response = await fetch("/api/campaign-metadata");
         const data = await response.json();
-        setCampaigns(data.campaigns || []);
+        if (!cancelled) {
+          setCampaigns(data.campaigns || []);
+        }
       } catch (err) {
         console.error(err);
       }
     }
+
     loadCampaigns();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -101,58 +83,112 @@ export default function AIRecommendationPanel({ initialInterest = "", simpleQuic
     setInterest(initialInterest);
   }, [initialInterest]);
 
+  const searchCampaigns = useCallback(
+    async (rawQuery) => {
+      const query = String(rawQuery || "").trim();
+      if (!query) return;
+
+      setError("");
+      setNotice("");
+      setIsLoading(true);
+      setSummary("");
+      setRecommended([]);
+
+      const localMatches = rankCampaigns(campaigns, query, 6);
+
+      try {
+        const prompt = `Recommend up to five BetterFund campaigns for a donor interested in "${query}". Use the campaign metadata available and suggest the campaigns that best match the donor's interests. List each campaign name and a short reason why it fits.`;
+        const response = await fetch("/api/assistant", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: prompt, interest: query }),
+        });
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok) {
+          throw new Error(data.error || "Recommendation request failed.");
+        }
+
+        const apiMatches = Array.isArray(data.recommendations)
+          ? data.recommendations
+          : [];
+        const namedMatches = extractNamedCampaigns(
+          data.reply || "",
+          campaigns
+        );
+        const matches = dedupeCampaigns([
+          ...namedMatches,
+          ...apiMatches,
+          ...localMatches,
+        ]).slice(0, 6);
+
+        if (data.warning) {
+          setNotice(data.warning);
+        }
+
+        const localSummary = buildLocalSummary(query, matches.length);
+        setSummary(
+          data.warning && localSummary
+            ? localSummary
+            : data.reply ||
+                localSummary ||
+                "I could not generate recommendations right now."
+        );
+        setRecommended(matches);
+      } catch (err) {
+        // Recommendations still work from local campaign data when the AI
+        // provider is down or not configured.
+        if (localMatches.length > 0) {
+          setNotice(
+            "Live AI is unavailable right now, so these matches are based on saved campaign details."
+          );
+          setSummary(buildLocalSummary(query, localMatches.length));
+          setRecommended(localMatches);
+        } else {
+          setError(
+            err.message ||
+              "Something went wrong while generating recommendations."
+          );
+        }
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [campaigns]
+  );
+
   useEffect(() => {
     if (!initialInterest || !campaigns.length) return;
     searchCampaigns(initialInterest);
-  }, [initialInterest, campaigns.length]);
-
-  const searchCampaigns = async (query) => {
-    if (!query.trim()) return;
-    setError("");
-    setIsLoading(true);
-    setSummary("");
-    setRecommended([]);
-
-    try {
-      const prompt = `Recommend up to five BetterFund campaigns for a donor interested in "${query}". Use the campaign metadata available and suggest the campaigns that best match the donor's interests. List each campaign name and a short reason why it fits.`;
-      const response = await fetch("/api/assistant", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: prompt }),
-      });
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || "Recommendation request failed.");
-      }
-
-      setSummary(data.reply || "I could not generate recommendations right now.");
-      const named = extractNamedCampaigns(data.reply || "", campaigns);
-      const matched = named.length > 0 ? named : findMatchingCampaigns(campaigns, query);
-      setRecommended(matched.slice(0, 6));
-    } catch (err) {
-      setError(err.message || "Something went wrong while generating recommendations.");
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  }, [initialInterest, campaigns.length, searchCampaigns]);
 
   if (simpleQuickLinksOnly) {
     return (
-      <Box bg={panelBg} borderWidth="1px" rounded="xl" p={{ base: 5, md: 8 }} shadow="sm">
+      <Box
+        bg={panelBg}
+        borderWidth="1px"
+        rounded="xl"
+        p={{ base: 5, md: 8 }}
+        shadow="sm"
+      >
         <Stack spacing={6}>
           <Box>
             <Heading size="lg" mb={2}>
               Explore campaigns by cause
             </Heading>
             <Text color={muted} fontSize="md">
-              Choose a category to browse recommended campaigns on the dedicated recommendations page.
+              Choose a category to browse recommended campaigns on the
+              dedicated recommendations page.
             </Text>
           </Box>
 
           <HStack wrap="wrap" spacing={2}>
             {quickQueries.map((query) => (
-              <NextLink key={query} href={`/recommendations?interest=${encodeURIComponent(query)}`} passHref>
+              <NextLink
+                key={query}
+                href={`/recommendations?interest=${encodeURIComponent(query)}`}
+                passHref
+              >
                 <Button as="a" size="md" colorScheme="teal" variant="outline">
                   {query}
                 </Button>
@@ -165,14 +201,21 @@ export default function AIRecommendationPanel({ initialInterest = "", simpleQuic
   }
 
   return (
-    <Box bg={panelBg} borderWidth="1px" rounded="xl" p={{ base: 5, md: 8 }} shadow="sm">
+    <Box
+      bg={panelBg}
+      borderWidth="1px"
+      rounded="xl"
+      p={{ base: 5, md: 8 }}
+      shadow="sm"
+    >
       <Stack spacing={6}>
         <Box>
           <Heading size="lg" mb={2}>
             BetterFund Recommendation Assistant
           </Heading>
           <Text color={muted} fontSize="md">
-            Tell the assistant what causes or communities you care about, and it will suggest the most relevant campaigns on BetterFund.
+            Tell the assistant what causes or communities you care about, and
+            it will suggest the most relevant campaigns on BetterFund.
           </Text>
         </Box>
 
@@ -194,7 +237,11 @@ export default function AIRecommendationPanel({ initialInterest = "", simpleQuic
           </Button>
           <HStack wrap="wrap" spacing={2}>
             {quickQueries.map((query) => (
-              <NextLink key={query} href={`/recommendations?interest=${encodeURIComponent(query)}`} passHref>
+              <NextLink
+                key={query}
+                href={`/recommendations?interest=${encodeURIComponent(query)}`}
+                passHref
+              >
                 <Button as="a" size="sm" variant="outline">
                   {query}
                 </Button>
@@ -210,6 +257,13 @@ export default function AIRecommendationPanel({ initialInterest = "", simpleQuic
           </Alert>
         ) : null}
 
+        {notice ? (
+          <Alert status="warning" rounded="lg">
+            <AlertIcon />
+            <AlertDescription>{notice}</AlertDescription>
+          </Alert>
+        ) : null}
+
         {isLoading ? (
           <Box py={8} textAlign="center">
             <Spinner size="lg" />
@@ -217,7 +271,7 @@ export default function AIRecommendationPanel({ initialInterest = "", simpleQuic
         ) : null}
 
         {summary ? (
-          <Box bg={useColorModeValue("gray.50", "gray.900")} rounded="lg" p={4}>
+          <Box bg={summaryBg} rounded="lg" p={4}>
             <Text fontWeight="semibold" mb={2}>
               Recommendation summary
             </Text>
@@ -230,7 +284,9 @@ export default function AIRecommendationPanel({ initialInterest = "", simpleQuic
         <Box>
           <HStack spacing={2} mb={3} alignItems="center">
             <Heading size="md">Recommended campaigns</Heading>
-            <Badge colorScheme="teal">AI-powered</Badge>
+            <Badge colorScheme={notice ? "orange" : "teal"}>
+              {notice ? "Smart match" : "AI-powered"}
+            </Badge>
           </HStack>
           {recommended.length > 0 ? (
             <SimpleGrid columns={{ base: 1, md: 2 }} spacing={4}>
@@ -251,16 +307,25 @@ export default function AIRecommendationPanel({ initialInterest = "", simpleQuic
               ))}
             </SimpleGrid>
           ) : campaigns.length === 0 && !isLoading ? (
-            <Box p={4} rounded="lg" borderWidth="1px" borderColor={useColorModeValue("gray.200", "gray.700")}
-              bg={useColorModeValue("gray.50", "gray.900")}
+            <Box
+              p={4}
+              rounded="lg"
+              borderWidth="1px"
+              borderColor={emptyBorder}
+              bg={emptyBg}
             >
               <Text color={muted}>
-                No campaigns are available right now. Please check back later or create a campaign first.
+                No campaigns are available right now. Please check back later or
+                create a campaign first.
               </Text>
             </Box>
           ) : (
-            <Box p={4} rounded="lg" borderWidth="1px" borderColor={useColorModeValue("gray.200", "gray.700")}
-              bg={useColorModeValue("gray.50", "gray.900")}
+            <Box
+              p={4}
+              rounded="lg"
+              borderWidth="1px"
+              borderColor={emptyBorder}
+              bg={emptyBg}
             >
               <Text color={muted}>
                 {summary
@@ -273,7 +338,9 @@ export default function AIRecommendationPanel({ initialInterest = "", simpleQuic
 
         <Box>
           <Text color={muted} fontSize="sm">
-            Note: Recommendations are based on campaign metadata and AI guidance to help you find campaigns aligned with your cause.
+            Note: Recommendations are based on campaign metadata and AI guidance
+            to help you find campaigns aligned with your cause. Local matching is
+            used automatically when live AI is unavailable.
           </Text>
           <NextLink href="/" passHref>
             <Button variant="link" colorScheme="teal" mt={2}>

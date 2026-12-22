@@ -2,7 +2,6 @@ import Head from "next/head";
 import { useEffect, useMemo, useState } from "react";
 import { useWallet } from "use-wallet";
 import { useForm } from "react-hook-form";
-import { useRouter } from "next/router";
 import { useWindowSize } from "react-use";
 import {
   getETHPrice,
@@ -46,7 +45,7 @@ import Confetti from "react-confetti";
 
 import web3 from "../../smart-contract/web3";
 import Campaign from "../../smart-contract/campaign";
-import { getAddressExplorerUrl, isBlockchainConfigured } from "../../lib/blockchainConfig";
+import chainConfig, { getAddressExplorerUrl, isBlockchainConfigured } from "../../lib/blockchainConfig";
 import supabaseAdmin from "../../lib/supabaseAdmin";
 import {
   serializeCampaign,
@@ -256,15 +255,15 @@ export default function CampaignSingle(props) {
   } = props;
   const donationForm = useForm({ mode: "onChange" });
   const proofForm = useForm({ mode: "onChange" });
+  const amountValue = donationForm.watch("value");
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [error, setError] = useState("");
   const [proofError, setProofError] = useState("");
-  const [amountInUSD, setAmountInUSD] = useState();
   const [donations, setDonations] = useState(initialDonations || []);
   const [proofs, setProofs] = useState(initialProofs || []);
   const [displayBalance, setDisplayBalance] = useState(balance);
+  const [displayApproversCount, setDisplayApproversCount] = useState(approversCount);
   const wallet = useWallet();
-  const router = useRouter();
   const toast = useToast();
   const { width, height } = useWindowSize();
   const proofFileField = proofForm.register("proofFile");
@@ -282,7 +281,8 @@ export default function CampaignSingle(props) {
     setDonations(initialDonations || []);
     setProofs(initialProofs || []);
     setDisplayBalance(balance);
-  }, [effectiveAddress, balance, initialDonations, initialProofs]);
+    setDisplayApproversCount(approversCount);
+  }, [effectiveAddress, balance, approversCount, initialDonations, initialProofs]);
 
   async function refreshSupabaseChildren() {
     const [donationResponse, proofResponse] = await Promise.all([
@@ -304,6 +304,13 @@ export default function CampaignSingle(props) {
   async function onDonate(data) {
     try {
       setError("");
+      if (
+        wallet.status === "connected" &&
+        wallet.chainId &&
+        Number(wallet.chainId) !== chainConfig.chainId
+      ) {
+        throw new Error(`Switch your wallet to ${chainConfig.chainName} before donating.`);
+      }
       const amountWei = web3.utils.toWei(data.value, "ether");
       if (BigInt(amountWei) < BigInt(minimumContribution || "0")) {
         throw new Error(
@@ -325,21 +332,48 @@ export default function CampaignSingle(props) {
         value: amountWei,
       });
 
-      await saveDonation({
-        amountWei,
-        donorAddress,
-        donorName: data.donorName,
-        message: data.message,
-        transactionHash: receipt.transactionHash,
-        source: "blockchain",
+      setDisplayBalance((current) => {
+        try {
+          return (BigInt(current || "0") + BigInt(amountWei)).toString();
+        } catch (balanceError) {
+          return current;
+        }
       });
 
-      router.replace(`/campaign/${id}`);
+      try {
+        const summary = await campaign.methods.getSummary().call();
+        setDisplayBalance(String(summary[1]));
+        setDisplayApproversCount(String(summary[3]));
+      } catch (refreshError) {
+        console.error("Could not refresh campaign summary after donation:", refreshError);
+      }
+
+      try {
+        await saveDonation({
+          amountWei,
+          donorAddress,
+          donorName: data.donorName,
+          message: data.message,
+          transactionHash: receipt.transactionHash,
+          source: "blockchain",
+        });
+      } catch (saveError) {
+        console.error("Donation save failed:", saveError);
+        toast({
+          title: "Donation confirmed on-chain",
+          description:
+            "Your donation is recorded on the blockchain, but the optional note could not be saved.",
+          status: "warning",
+          duration: 6000,
+          isClosable: true,
+        });
+      }
 
       donationForm.reset();
-      setAmountInUSD(null);
       setIsSubmitted(true);
-      await refreshSupabaseChildren();
+      await refreshSupabaseChildren().catch((refreshError) => {
+        console.error("Could not refresh donations and proofs:", refreshError);
+      });
     } catch (err) {
       setError(err.message);
     }
@@ -486,8 +520,8 @@ export default function CampaignSingle(props) {
                 />
                 <StatsCard
                   title="Recorded Donors"
-                  stat={donations.length || approversCount}
-                  info="Donations recorded in Supabase for transparency."
+                  stat={donations.length || displayApproversCount}
+                  info="Donations recorded in Supabase and on-chain contributors."
                 />
               </SimpleGrid>
 
@@ -534,14 +568,15 @@ export default function CampaignSingle(props) {
                           {...donationForm.register("value", { required: true })}
                           type="number"
                           isDisabled={donationForm.formState.isSubmitting}
-                          onChange={(event) => setAmountInUSD(Math.abs(event.target.value))}
                           step="any"
                           min="0"
                         />
                         <InputRightAddon children="ETH" />
                       </InputGroup>
-                      {amountInUSD ? (
-                        <FormHelperText>~$ {getETHPriceInUSD(ETHPrice, amountInUSD)}</FormHelperText>
+                      {amountValue ? (
+                        <FormHelperText>
+                          ~$ {getETHPriceInUSD(ETHPrice, Math.abs(Number(amountValue) || 0))}
+                        </FormHelperText>
                       ) : null}
                     </FormControl>
                     <FormControl id="donorName">
@@ -564,7 +599,7 @@ export default function CampaignSingle(props) {
                       <Button
                         colorScheme="teal"
                         isLoading={donationForm.formState.isSubmitting}
-                        isDisabled={!amountInUSD}
+                        isDisabled={!amountValue || Number(amountValue) <= 0}
                         type="submit"
                       >
                         Donate

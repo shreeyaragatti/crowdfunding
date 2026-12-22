@@ -1,8 +1,8 @@
 import Head from "next/head";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import NextLink from "next/link";
 import styles from "../styles/Home.module.css";
-import { getETHPrice, getWEIPriceInUSD } from "../lib/getETHPrice";
+import { getETHPrice } from "../lib/getETHPrice";
 import {
   Heading,
   useBreakpointValue,
@@ -14,7 +14,6 @@ import {
   SimpleGrid,
   Box,
   Divider,
-  Skeleton,
   Icon,
   Link,
   HStack,
@@ -24,47 +23,32 @@ import {
   AlertDescription,
 } from "@chakra-ui/react";
 
-import factory from "../smart-contract/factory";
-import web3 from "../smart-contract/web3";
-import Campaign from "../smart-contract/campaign";
 import { ExternalLinkIcon } from "@chakra-ui/icons";
 import { FcShare, FcDonate, FcMoneyTransfer } from "react-icons/fc";
 import { isBlockchainConfigured } from "../lib/blockchainConfig";
-import { getPublishedCampaignAddresses } from "../lib/publishedCampaigns";
+import { loadHomeCampaigns } from "../lib/campaignSummaries";
 import ProjectSetupStatus from "../components/ProjectSetupStatus";
 import AIRecommendationPanel from "../components/AIRecommendationPanel";
 import CampaignCard from "../components/CampaignCard";
 
-export async function getServerSideProps(context) {
+export async function getServerSideProps() {
   try {
-    if (!isBlockchainConfigured || !factory) {
+    if (!isBlockchainConfigured) {
       throw new Error("Blockchain environment is not configured.");
     }
 
-    const publishedAddresses = await getPublishedCampaignAddresses();
-    if (publishedAddresses === null) {
-      throw new Error("Supabase is not configured.");
-    }
-
-    const deployedCampaigns = await factory.methods
-      .getDeployedCampaigns()
-      .call();
-
-    // Only campaigns that completed the admin review and were recorded in
-    // Supabase are public. This hides local/dev/test factory deployments.
-    const campaigns = deployedCampaigns.filter((address) =>
-      publishedAddresses.has(String(address).toLowerCase())
-    );
+    const initialCampaigns = await loadHomeCampaigns();
 
     return {
-      props: { campaigns, loadError: "" },
+      props: { initialCampaigns, loadError: "" },
     };
   } catch (error) {
+    console.error("Home campaign load failed:", error);
     return {
       props: {
-        campaigns: [],
+        initialCampaigns: [],
         loadError:
-          "Campaigns are published only after admin review. Check the Supabase and blockchain settings in .env.",
+          "Blockchain settings are not complete yet. Add RPC and factory contract values to .env or .env.local after deployment.",
       },
     };
   }
@@ -124,51 +108,68 @@ function CampaignCardWrapper({
   );
 }
 
-export default function Home({ campaigns, loadError }) {
-  const [campaignList, setCampaignList] = useState([]);
-  const [isLoadingCampaigns, setIsLoadingCampaigns] = useState(true);
+export default function Home({ initialCampaigns, loadError }) {
+  const [campaignList, setCampaignList] = useState(initialCampaigns || []);
   const [campaignError, setCampaignError] = useState(loadError || "");
   const [ethPrice, updateEthPrice] = useState(null);
-  
+  const hasLoadedRef = useRef(!loadError);
+
   // Move all hooks to top level to ensure consistent order
   const headingTextAlign = useBreakpointValue({ base: "left" });
   const headingColor = useColorModeValue("gray.800", "white");
   const emptyStateBg = useColorModeValue("gray.600", "gray.300");
 
   async function getEthMarketPrice() {
-    const ETHPrice = await getETHPrice();
-    updateEthPrice(ETHPrice);
-  }
-
-  async function getSummary() {
     try {
-      setCampaignError("");
-      const summary = await Promise.all(
-        campaigns.map((campaign, i) =>
-          Campaign(campaigns[i]).methods.getSummary().call()
-        )
-      );
-      console.log("summary ", summary);
-      setCampaignList(summary);
-
-      return summary;
-    } catch (e) {
-      console.log(e);
-      setCampaignError("Campaign details could not be loaded right now.");
-    } finally {
-      setIsLoadingCampaigns(false);
+      const ETHPrice = await getETHPrice();
+      updateEthPrice(ETHPrice);
+    } catch (error) {
+      console.error("ETH price load failed:", error);
     }
   }
+
+  const refreshCampaigns = useCallback(async () => {
+    try {
+      const response = await fetch("/api/campaigns", { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Campaign details could not be loaded right now.");
+      }
+      setCampaignList(Array.isArray(data.campaigns) ? data.campaigns : []);
+      setCampaignError("");
+      hasLoadedRef.current = true;
+    } catch (error) {
+      console.error("Campaign refresh failed:", error);
+      if (!hasLoadedRef.current) {
+        setCampaignError("Campaign details could not be loaded right now.");
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    setCampaignList(initialCampaigns || []);
+    if (!loadError) hasLoadedRef.current = true;
+  }, [initialCampaigns, loadError]);
 
   useEffect(() => {
     getEthMarketPrice();
+    refreshCampaigns();
 
-    if (campaigns.length > 0) {
-      getSummary();
-    } else {
-      setIsLoadingCampaigns(false);
-    }
-  }, []);
+    const interval = setInterval(refreshCampaigns, 15000);
+    const onFocus = () => refreshCampaigns();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") refreshCampaigns();
+    };
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [refreshCampaigns]);
 
   return (
     <div>
@@ -222,26 +223,22 @@ export default function Home({ campaigns, loadError }) {
             </Alert>
           ) : null}
 
-          {isLoadingCampaigns ? (
+          {campaignList.length > 0 ? (
             <SimpleGrid columns={{ base: 1, md: 3 }} spacing={10} py={8}>
-              <Skeleton height="25rem" />
-              <Skeleton height="25rem" />
-              <Skeleton height="25rem" />
-            </SimpleGrid>
-          ) : campaignList.length > 0 ? (
-            <SimpleGrid columns={{ base: 1, md: 3 }} spacing={10} py={8}>
-              {campaignList.map((el, i) => {
+              {campaignList.map((campaign) => {
                 return (
-                  <div key={`campaign-${i}`}>
+                  <div key={`campaign-${campaign.address}`}>
                     <CampaignCardWrapper
-                      name={el[5]}
-                      description={el[6]}
-                      creatorId={el[4]}
-                      imageURL={el[7]}
-                      id={campaigns[i]}
-                      target={el[8]}
-                      balance={el[1]}
+                      name={campaign.name}
+                      description={campaign.description}
+                      creatorId={campaign.manager}
+                      imageURL={campaign.imageUrl}
+                      id={campaign.address}
+                      target={campaign.target}
+                      balance={campaign.balance}
                       ethPrice={ethPrice}
+                      proofCount={campaign.proofCount || 0}
+                      donorCount={Number(campaign.approversCount) || 0}
                     />
                   </div>
                 );

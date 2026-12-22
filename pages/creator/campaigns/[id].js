@@ -373,6 +373,7 @@ function CreatorCampaignDetailContent() {
         body: JSON.stringify({
           contractAddress,
           transactionHash: receipt.transactionHash,
+          creatorAddress: wallet.account,
         }),
       });
       const data = await response.json();
@@ -575,9 +576,14 @@ function CreatorCampaignDetailContent() {
                 </VStack>
               ) : null}
               {campaign.status === "published" && campaign.contractAddress ? (
-                <NextLink href={`/campaign/${campaign.contractAddress}`} passHref>
-                  <Button as="a" colorScheme="teal" variant="outline">View public campaign</Button>
-                </NextLink>
+                <HStack>
+                  <NextLink href={`/campaign/${campaign.contractAddress}`} passHref>
+                    <Button as="a" colorScheme="teal" variant="outline">View public campaign</Button>
+                  </NextLink>
+                  <NextLink href={`/campaign/${campaign.contractAddress}/requests`} passHref>
+                    <Button as="a" colorScheme="teal" variant="ghost">Withdrawal requests</Button>
+                  </NextLink>
+                </HStack>
               ) : null}
             </Stack>
           </Box>
