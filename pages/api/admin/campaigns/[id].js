@@ -1,6 +1,7 @@
 import supabaseAdmin from "../../../../lib/supabaseAdmin";
 import { requireAdmin } from "../../../../lib/authServer";
 import { serializeDonation } from "../../../../lib/campaignSerializers";
+import { getPlatformRelayerAddress } from "../../../../lib/platformRelayer";
 
 async function signDocument(document) {
   const { data } = await supabaseAdmin.storage
@@ -84,5 +85,6 @@ export default async function handler(req, res) {
     documents: signedDocuments,
     donations: (donations || []).map(serializeDonation),
     reviewEvents: events || [],
+    platformRelayerAddress: getPlatformRelayerAddress(),
   });
 }

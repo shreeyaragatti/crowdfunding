@@ -45,6 +45,8 @@ import {
 import { getPublishedCampaignByAddress } from "../../../../lib/publishedCampaigns";
 import supabaseAdmin from "../../../../lib/supabaseAdmin";
 import { connectInjectedWallet } from "../../../../lib/wallet";
+import { authFetch, useAuth } from "../../../../lib/authContext";
+import { getPlatformRelayerAddress } from "../../../../lib/platformRelayer";
 
 export async function getServerSideProps({ params }) {
   const campaignId = params.id;
@@ -62,6 +64,8 @@ export async function getServerSideProps({ params }) {
     props: {
       campaignId,
       ETHPrice,
+      campaignCreatorId: publishedCampaign?.creator_id || null,
+      platformRelayerAddress: getPlatformRelayerAddress() || "",
     },
   };
 }
@@ -80,8 +84,14 @@ const statusLabel = {
   rejected: "Rejected by admin",
 };
 
-export default function Requests({ campaignId, ETHPrice }) {
+export default function Requests({
+  campaignId,
+  ETHPrice,
+  campaignCreatorId,
+  platformRelayerAddress,
+}) {
   const wallet = useWallet();
+  const { profile } = useAuth();
   const [data, setData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
@@ -124,6 +134,19 @@ export default function Requests({ campaignId, ETHPrice }) {
     isConnected &&
     data?.platformAdmin &&
     wallet.account.toLowerCase() === data.platformAdmin.toLowerCase();
+  const isRelayerManaged = Boolean(
+    data?.manager &&
+      data?.platformAdmin &&
+      platformRelayerAddress &&
+      data.manager.toLowerCase() === platformRelayerAddress.toLowerCase() &&
+      data.platformAdmin.toLowerCase() === platformRelayerAddress.toLowerCase()
+  );
+  const isOwner = Boolean(
+    profile?.id && campaignCreatorId && profile.id === campaignCreatorId
+  );
+  const isSignedInAdmin = profile?.role === "admin";
+  const canCreateRequests = isRelayerManaged ? isOwner : isManager;
+  const canAdminApprove = isRelayerManaged ? isSignedInAdmin : isPlatformAdmin;
 
   const handleConnect = async () => {
     setConnecting(true);
@@ -138,6 +161,32 @@ export default function Requests({ campaignId, ETHPrice }) {
   };
 
   const sendTransaction = async (index, action) => {
+    if (isRelayerManaged && action !== "legacyApprove") {
+      setActionLoading(`${index}:${action}`);
+      setActionError("");
+      try {
+        const response = await authFetch("/api/campaign-withdrawals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            campaignAddress: campaignId,
+            action,
+            index,
+          }),
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.error || "The withdrawal action failed.");
+        }
+        await load();
+      } catch (transactionError) {
+        setActionError(transactionError.message || "The withdrawal action failed.");
+      } finally {
+        setActionLoading("");
+      }
+      return;
+    }
+
     if (!isConnected) {
       setActionError("Connect your wallet first.");
       return;
@@ -221,7 +270,7 @@ export default function Requests({ campaignId, ETHPrice }) {
       );
     }
 
-    if (isPlatformAdmin) {
+    if (canAdminApprove) {
       return (
         <HStack spacing={2}>
           <Button
@@ -229,7 +278,7 @@ export default function Requests({ campaignId, ETHPrice }) {
             colorScheme="green"
             onClick={() => sendTransaction(request.index, "approve")}
             isLoading={actionLoading === `${request.index}:approve`}
-            isDisabled={request.adminApproved}
+            isDisabled={request.adminApproved || actionLoading !== ""}
           >
             Approve
           </Button>
@@ -239,7 +288,7 @@ export default function Requests({ campaignId, ETHPrice }) {
             variant="outline"
             onClick={() => sendTransaction(request.index, "reject")}
             isLoading={actionLoading === `${request.index}:reject`}
-            isDisabled={request.adminApproved}
+            isDisabled={request.adminApproved || actionLoading !== ""}
           >
             Reject
           </Button>
@@ -247,13 +296,14 @@ export default function Requests({ campaignId, ETHPrice }) {
       );
     }
 
-    if (isManager && request.adminApproved) {
+    if (canCreateRequests && request.adminApproved) {
       return (
         <Button
           size="sm"
           colorScheme="green"
           onClick={() => sendTransaction(request.index, "finalize")}
           isLoading={actionLoading === `${request.index}:finalize`}
+          isDisabled={actionLoading !== ""}
         >
           Withdraw funds
         </Button>
@@ -304,7 +354,7 @@ export default function Requests({ campaignId, ETHPrice }) {
             </Box>
           </Flex>
 
-          {!isConnected ? (
+          {!isRelayerManaged && !isConnected ? (
             <Alert status="info" my={4} rounded="md">
               <AlertIcon />
               <AlertDescription flex="1">
@@ -321,7 +371,46 @@ export default function Requests({ campaignId, ETHPrice }) {
             </Alert>
           ) : null}
 
-          {isConnected && data?.platformAdmin && !isPlatformAdmin && !isManager ? (
+          {isRelayerManaged ? (
+            isSignedInAdmin ? (
+              <Alert status="success" my={4} rounded="md">
+                <AlertIcon />
+                <AlertDescription>
+                  You are signed in as the platform admin. Approve or reject
+                  withdrawal requests below — no wallet connection is needed.
+                </AlertDescription>
+              </Alert>
+            ) : isOwner ? (
+              <Alert status="success" my={4} rounded="md">
+                <AlertIcon />
+                <AlertDescription>
+                  You are signed in as the campaign creator. Create requests and
+                  withdraw approved funds below — no wallet connection is needed.
+                </AlertDescription>
+              </Alert>
+            ) : (
+              <Alert status="info" my={4} rounded="md">
+                <AlertIcon />
+                <AlertDescription flex="1">
+                  {profile
+                    ? "Sign in as the campaign creator or platform admin to manage withdrawal requests."
+                    : "This campaign is managed by the platform. Sign in as the campaign creator or platform admin to create, approve, or withdraw requests — no wallet connection is required."}
+                </AlertDescription>
+                {!profile ? (
+                  <NextLink
+                    href={`/login?next=${encodeURIComponent(
+                      `/campaign/${campaignId}/requests`
+                    )}`}
+                    passHref
+                  >
+                    <Button as="a" size="sm" colorScheme="teal">
+                      Sign in
+                    </Button>
+                  </NextLink>
+                ) : null}
+              </Alert>
+            )
+          ) : isConnected && data?.platformAdmin && !isPlatformAdmin && !isManager ? (
             <Alert status="warning" my={4} rounded="md">
               <AlertIcon />
               <AlertDescription>
@@ -331,7 +420,7 @@ export default function Requests({ campaignId, ETHPrice }) {
             </Alert>
           ) : null}
 
-          {isConnected && isPlatformAdmin ? (
+          {!isRelayerManaged && isConnected && isPlatformAdmin ? (
             <Alert status="success" my={4} rounded="md">
               <AlertIcon />
               <AlertDescription>
@@ -376,7 +465,7 @@ export default function Requests({ campaignId, ETHPrice }) {
                   Withdrawal Requests for {data.name}
                 </Heading>
                 <Spacer />
-                {isManager ? (
+                {canCreateRequests ? (
                   <NextLink href={`/campaign/${campaignId}/requests/new`} passHref>
                     <Button as="a" colorScheme="teal">Add Withdrawal Request</Button>
                   </NextLink>
@@ -416,11 +505,11 @@ export default function Requests({ campaignId, ETHPrice }) {
                       No withdrawal requests yet
                     </Heading>
                     <Text color={noRequestsMuted} maxW="xl">
-                      {isManager
+                      {canCreateRequests
                         ? "Create a withdrawal request for the amount you need. The platform admin must approve it before you can withdraw."
                         : "Only the campaign creator can create withdrawal requests."}
                     </Text>
-                    {isManager ? (
+                    {canCreateRequests ? (
                       <NextLink href={`/campaign/${campaignId}/requests/new`} passHref>
                         <Button as="a" colorScheme="teal">Create Withdrawal Request</Button>
                       </NextLink>

@@ -94,10 +94,23 @@ function AdminDashboardContent() {
         setActionError(result.error || "Could not approve campaign.");
         return;
       }
+      if (result.publishWarning) {
+        setActionError(result.publishWarning);
+      }
+      const nextStatus = result.campaign?.status || "approved";
       setData((current) => {
         if (!current) return current;
         const campaigns = (current.campaigns || []).map((campaign) =>
-          campaign.id === campaignId ? { ...campaign, status: "approved" } : campaign
+          campaign.id === campaignId
+            ? {
+                ...campaign,
+                status: nextStatus,
+                contractAddress:
+                  result.campaign?.contractAddress || campaign.contractAddress,
+                transactionHash:
+                  result.campaign?.transactionHash || campaign.transactionHash,
+              }
+            : campaign
         );
         return {
           ...current,
@@ -106,6 +119,7 @@ function AdminDashboardContent() {
             ...current.stats,
             pendingReview: campaigns.filter((campaign) => campaign.status === "pending_review").length,
             approved: campaigns.filter((campaign) => campaign.status === "approved").length,
+            published: campaigns.filter((campaign) => campaign.status === "published").length,
           },
         };
       });

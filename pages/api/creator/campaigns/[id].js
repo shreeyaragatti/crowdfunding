@@ -1,6 +1,7 @@
 import supabaseAdmin from "../../../../lib/supabaseAdmin";
 import { requireCreator, requireAdmin } from "../../../../lib/authServer";
 import { serializeCampaign, serializeDonation } from "../../../../lib/campaignSerializers";
+import { getPlatformRelayerAddress } from "../../../../lib/platformRelayer";
 
 async function getCampaign(id) {
   const { data, error } = await supabaseAdmin
@@ -90,6 +91,7 @@ export default async function handler(req, res) {
       documents: await Promise.all((documents || []).map(signDocument)),
       donations: (donations || []).map(serializeDonation),
       reviewEvents: events || [],
+      platformRelayerAddress: getPlatformRelayerAddress(),
     });
     return;
   }

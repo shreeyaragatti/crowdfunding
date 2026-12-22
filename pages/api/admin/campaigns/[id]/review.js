@@ -1,5 +1,12 @@
 import supabaseAdmin from "../../../../../lib/supabaseAdmin";
 import { requireAdmin } from "../../../../../lib/authServer";
+import { serializeCampaign } from "../../../../../lib/campaignSerializers";
+import { publishApprovedCampaign } from "../../../../../lib/platformPublishing";
+import { sanitizeTransactionError } from "../../../../../lib/platformRelayer";
+
+export const config = {
+  maxDuration: 60,
+};
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -48,7 +55,7 @@ export default async function handler(req, res) {
   let reviewAction = "";
   if (action === "approve") {
     updates.status = "approved";
-    updates.review_notes = cleanNotes || "Campaign approved. You can publish it on Sepolia.";
+    updates.review_notes = cleanNotes || "Campaign approved and ready for publication.";
     updates.rejection_reason = null;
     reviewAction = "approved";
   } else if (action === "reject") {
@@ -82,5 +89,27 @@ export default async function handler(req, res) {
     notes: cleanNotes || null,
   });
 
-  res.status(200).json({ campaign: updated });
+  if (action !== "approve") {
+    res.status(200).json({ campaign: serializeCampaign(updated), publishWarning: "" });
+    return;
+  }
+
+  // Approval immediately publishes the campaign on Sepolia through the
+  // platform relayer, so it appears on the home page without requiring the
+  // creator to connect a wallet. If publication fails, the campaign stays
+  // approved and can be published again from the creator or admin page.
+  try {
+    const published = await publishApprovedCampaign(updated, {
+      actorId: context.profile.id,
+      actorRole: "admin",
+    });
+    res.status(200).json({ campaign: serializeCampaign(published), publishWarning: "" });
+  } catch (publishError) {
+    const warning = sanitizeTransactionError(publishError);
+    console.error("Campaign approved, but publication failed:", warning);
+    res.status(200).json({
+      campaign: serializeCampaign(updated),
+      publishWarning: `Campaign approved, but publishing on Sepolia failed: ${warning}`,
+    });
+  }
 }

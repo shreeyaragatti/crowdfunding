@@ -33,6 +33,8 @@ import { getCampaignWithdrawalData } from "../../../../lib/withdrawalRequests";
 import { getPublishedCampaignByAddress } from "../../../../lib/publishedCampaigns";
 import supabaseAdmin from "../../../../lib/supabaseAdmin";
 import { connectInjectedWallet } from "../../../../lib/wallet";
+import { authFetch, useAuth } from "../../../../lib/authContext";
+import { getPlatformRelayerAddress } from "../../../../lib/platformRelayer";
 
 export async function getServerSideProps({ params }) {
   const campaignId = params.id;
@@ -50,13 +52,21 @@ export async function getServerSideProps({ params }) {
     props: {
       campaignId,
       ETHPrice,
+      campaignCreatorId: publishedCampaign?.creator_id || null,
+      platformRelayerAddress: getPlatformRelayerAddress() || "",
     },
   };
 }
 
-export default function NewRequest({ campaignId, ETHPrice }) {
+export default function NewRequest({
+  campaignId,
+  ETHPrice,
+  campaignCreatorId,
+  platformRelayerAddress,
+}) {
   const router = useRouter();
   const wallet = useWallet();
+  const { profile } = useAuth();
   const toast = useToast();
   const {
     handleSubmit,
@@ -102,6 +112,17 @@ export default function NewRequest({ campaignId, ETHPrice }) {
     isConnected &&
     data?.manager &&
     wallet.account.toLowerCase() === data.manager.toLowerCase();
+  const isRelayerManaged = Boolean(
+    data?.manager &&
+      data?.platformAdmin &&
+      platformRelayerAddress &&
+      data.manager.toLowerCase() === platformRelayerAddress.toLowerCase() &&
+      data.platformAdmin.toLowerCase() === platformRelayerAddress.toLowerCase()
+  );
+  const isOwner = Boolean(
+    profile?.id && campaignCreatorId && profile.id === campaignCreatorId
+  );
+  const canCreate = isRelayerManaged ? isOwner : isManager;
 
   const handleConnect = async () => {
     setConnecting(true);
@@ -118,15 +139,26 @@ export default function NewRequest({ campaignId, ETHPrice }) {
   async function onSubmit(values) {
     setError("");
 
-    if (!isConnected) {
-      setError("Connect the campaign creator wallet first.");
-      return;
-    }
-    if (!isManager) {
-      setError(
-        `Only the campaign creator (${data?.manager || "unknown"}) can create a withdrawal request.`
-      );
-      return;
+    if (isRelayerManaged) {
+      if (!profile) {
+        setError("Sign in as the campaign creator to create a withdrawal request.");
+        return;
+      }
+      if (!isOwner) {
+        setError("Only the campaign creator account can create a withdrawal request for this campaign.");
+        return;
+      }
+    } else {
+      if (!isConnected) {
+        setError("Connect the campaign creator wallet first.");
+        return;
+      }
+      if (!isManager) {
+        setError(
+          `Only the campaign creator (${data?.manager || "unknown"}) can create a withdrawal request.`
+        );
+        return;
+      }
     }
 
     let valueWei;
@@ -151,14 +183,32 @@ export default function NewRequest({ campaignId, ETHPrice }) {
     }
 
     try {
-      const campaign = Campaign(campaignId);
-      await campaign.methods
-        .createRequest(
-          String(values.description || "").trim(),
-          valueWei,
-          String(values.recipient).trim()
-        )
-        .send({ from: wallet.account });
+      if (isRelayerManaged) {
+        const response = await authFetch("/api/campaign-withdrawals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            campaignAddress: campaignId,
+            action: "create",
+            description: String(values.description || "").trim(),
+            valueWei,
+            recipient: String(values.recipient).trim(),
+          }),
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.error || "Could not create the request.");
+        }
+      } else {
+        const campaign = Campaign(campaignId);
+        await campaign.methods
+          .createRequest(
+            String(values.description || "").trim(),
+            valueWei,
+            String(values.recipient).trim()
+          )
+          .send({ from: wallet.account });
+      }
 
       toast({
         title: "Withdrawal request submitted",
@@ -212,13 +262,46 @@ export default function NewRequest({ campaignId, ETHPrice }) {
               <AlertIcon />
               <AlertDescription>
                 Campaign balance:{" "}
-                {web3.utils.fromWei(data.balance || "0", "ether")} ETH. Only the
-                campaign creator ({data.manager}) can submit a request.
+                {web3.utils.fromWei(data.balance || "0", "ether")} ETH.{" "}
+                {isRelayerManaged
+                  ? "Only the campaign creator account can submit a request."
+                  : `Only the campaign creator (${data.manager}) can submit a request.`}
               </AlertDescription>
             </Alert>
           ) : null}
 
-          {!isConnected ? (
+          {isRelayerManaged ? (
+            isOwner ? (
+              <Alert status="success" rounded="md">
+                <AlertIcon />
+                <AlertDescription>
+                  Signed in as the campaign creator. No wallet connection is
+                  needed — the platform covers the network fee.
+                </AlertDescription>
+              </Alert>
+            ) : (
+              <Alert status={profile ? "error" : "warning"} rounded="md">
+                <AlertIcon />
+                <AlertDescription flex="1">
+                  {profile
+                    ? "Only the campaign creator account can create a withdrawal request for this campaign."
+                    : "Sign in as the campaign creator to create a withdrawal request."}
+                </AlertDescription>
+                {!profile ? (
+                  <NextLink
+                    href={`/login?next=${encodeURIComponent(
+                      `/campaign/${campaignId}/requests/new`
+                    )}`}
+                    passHref
+                  >
+                    <Button as="a" size="sm" colorScheme="teal">
+                      Sign in
+                    </Button>
+                  </NextLink>
+                ) : null}
+              </Alert>
+            )
+          ) : !isConnected ? (
             <Alert status="warning" rounded="md">
               <AlertIcon />
               <AlertDescription flex="1">
@@ -305,7 +388,7 @@ export default function NewRequest({ campaignId, ETHPrice }) {
                   color="white"
                   _hover={{ bg: "teal.500" }}
                   isLoading={isSubmitting}
-                  isDisabled={!isManager}
+                  isDisabled={!canCreate}
                 >
                   Create Withdrawal Request
                 </Button>

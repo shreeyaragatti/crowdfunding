@@ -19,9 +19,6 @@ import {
   SimpleGrid,
   Spinner,
   Stack,
-  Stat,
-  StatLabel,
-  StatNumber,
   Text,
   Textarea,
   useColorModeValue,
@@ -30,9 +27,7 @@ import {
 } from "@chakra-ui/react";
 import NextLink from "next/link";
 import web3 from "../../../smart-contract/web3";
-import factory from "../../../smart-contract/factory";
 import Campaign from "../../../smart-contract/campaign";
-import chainConfig, { isBlockchainConfigured } from "../../../lib/blockchainConfig";
 import { connectInjectedWallet } from "../../../lib/wallet";
 import {
   getCampaignWithdrawalData,
@@ -88,7 +83,7 @@ function CreatorCampaignDetailContent() {
   const [submitting, setSubmitting] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [connectingWallet, setConnectingWallet] = useState(false);
-  const [estimate, setEstimate] = useState(null);
+  const [platformRelayerAddress, setPlatformRelayerAddress] = useState("");
   const [withdrawals, setWithdrawals] = useState(null);
   const [withdrawalLoading, setWithdrawalLoading] = useState(false);
   const [withdrawalError, setWithdrawalError] = useState("");
@@ -124,6 +119,7 @@ function CreatorCampaignDetailContent() {
     setDocuments(data.documents || []);
     setDonations(data.donations || []);
     setReviewEvents(data.reviewEvents || []);
+    setPlatformRelayerAddress(data.platformRelayerAddress || "");
     setEdit({
       name: data.campaign.name || "",
       description: data.campaign.description || "",
@@ -169,15 +165,58 @@ function CreatorCampaignDetailContent() {
     }
   }, [campaign?.contractAddress]);
 
+  const isRelayerManaged = Boolean(
+    withdrawals?.manager &&
+      withdrawals?.platformAdmin &&
+      platformRelayerAddress &&
+      withdrawals.manager.toLowerCase() === platformRelayerAddress.toLowerCase() &&
+      withdrawals.platformAdmin.toLowerCase() === platformRelayerAddress.toLowerCase()
+  );
+
   const handleFinalizeWithdrawal = async (index) => {
     if (!campaign?.contractAddress) return;
+    setWithdrawalError("");
+
+    if (isRelayerManaged) {
+      setWithdrawalAction(String(index));
+      try {
+        const response = await authFetch("/api/campaign-withdrawals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            campaignAddress: campaign.contractAddress,
+            action: "finalize",
+            index,
+          }),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.error || "The withdrawal transaction failed.");
+        }
+        await loadWithdrawals(campaign.contractAddress);
+        toast({
+          title: "Funds withdrawn",
+          description: "The approved amount was sent to the recipient.",
+          status: "success",
+          duration: 5000,
+          isClosable: true,
+        });
+      } catch (transactionError) {
+        setWithdrawalError(
+          transactionError.message || "The withdrawal transaction failed."
+        );
+      } finally {
+        setWithdrawalAction("");
+      }
+      return;
+    }
+
     if (wallet.status !== "connected" || !wallet.account) {
       setWithdrawalError("Connect the campaign creator wallet first.");
       return;
     }
 
     setWithdrawalAction(String(index));
-    setWithdrawalError("");
     try {
       const contract = Campaign(campaign.contractAddress);
       await contract.methods.finalizeRequest(index).send({ from: wallet.account });
@@ -297,96 +336,31 @@ function CreatorCampaignDetailContent() {
     }
   };
 
-  const handleEstimateGas = async () => {
-    setError("");
-    if (!wallet.account) {
-      setError("Connect your wallet first.");
-      return;
-    }
-    if (!isBlockchainConfigured || !factory) {
-      setError("Blockchain settings are not complete.");
-      return;
-    }
-    if (Number(wallet.chainId) !== chainConfig.chainId) {
-      setError(`Switch your wallet to ${chainConfig.chainName} before estimating gas.`);
-      return;
-    }
-    try {
-      const gas = await factory.methods
-        .createCampaign(
-          campaign.minimumContributionWei,
-          campaign.name,
-          campaign.description,
-          campaign.imageUrl || "",
-          campaign.targetWei
-        )
-        .estimateGas({ from: wallet.account });
-      const gasPrice = await web3.eth.getGasPrice();
-      const fee = BigInt(gas) * BigInt(gasPrice);
-      const balance = await web3.eth.getBalance(wallet.account);
-      setEstimate({ gas, gasPrice, fee: fee.toString(), balance: balance.toString() });
-    } catch (estimateError) {
-      setError(estimateError.message || "Gas estimation failed.");
-    }
-  };
-
   const handlePublish = async () => {
     if (!campaign || campaign.status !== "approved") return;
-    if (!wallet.account) {
-      setError("Connect your wallet first.");
-      return;
-    }
-    if (!estimate) {
-      setError("Estimate the network fee before publishing.");
-      return;
-    }
-    if (BigInt(estimate.balance) < BigInt(estimate.fee)) {
-      setError("Your wallet does not have enough Sepolia ETH to pay the network fee.");
-      return;
-    }
 
     setPublishing(true);
     setError("");
     try {
-      const receipt = await factory.methods
-        .createCampaign(
-          campaign.minimumContributionWei,
-          campaign.name,
-          campaign.description,
-          campaign.imageUrl || "",
-          campaign.targetWei
-        )
-        .send({
-          from: wallet.account,
-          gas: estimate.gas,
-          gasPrice: estimate.gasPrice,
-        });
-
-      const contractAddress = receipt.events?.CampaignCreated?.returnValues?.campaign;
-      if (!contractAddress) {
-        throw new Error("Campaign was created, but the contract address could not be read from the transaction.");
-      }
-
       const response = await authFetch(`/api/creator/campaigns/${id}/publish`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contractAddress,
-          transactionHash: receipt.transactionHash,
-          creatorAddress: wallet.account,
-        }),
+        body: JSON.stringify({ mode: "platform" }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not record publication.");
+      if (!response.ok) {
+        throw new Error(data.error || "Could not publish campaign.");
+      }
 
       setCampaign(data.campaign);
       toast({
         title: "Campaign published on Sepolia",
-        description: `Transaction: ${receipt.transactionHash}`,
+        description: "Your campaign is now live on the home page and can accept donations.",
         status: "success",
         duration: 6000,
         isClosable: true,
       });
+      await load();
     } catch (publishError) {
       setError(publishError.message || "Publishing failed.");
     } finally {
@@ -410,7 +384,6 @@ function CreatorCampaignDetailContent() {
     );
   }
 
-  const wrongNetwork = wallet.status === "connected" && Number(wallet.chainId) !== chainConfig.chainId;
   const isConnected = wallet.status === "connected" && Boolean(wallet.account);
   const isManager =
     isConnected &&
@@ -542,43 +515,25 @@ function CreatorCampaignDetailContent() {
                 <VStack align="stretch" spacing={4}>
                   <Alert status="success">
                     <AlertIcon />
-                    <AlertDescription>Your campaign is approved. Connect a Sepolia wallet and publish it on-chain. Only this step uses Sepolia gas.</AlertDescription>
+                    <AlertDescription>Your campaign is approved. Publish it on Sepolia to make it visible on the home page and start accepting donations. The platform covers the network fee.</AlertDescription>
                   </Alert>
-                  {wallet.status !== "connected" ? (
-                    <Button colorScheme="teal" onClick={handleConnectWallet} isLoading={connectingWallet}>Connect Sepolia wallet</Button>
-                  ) : (
-                    <Stack spacing={3}>
-                      <Text>Connected wallet: {wallet.account}</Text>
-                      {wrongNetwork ? (
-                        <Alert status="warning"><AlertIcon /><AlertDescription>Switch your wallet to {chainConfig.chainName}.</AlertDescription></Alert>
-                      ) : null}
-                      <Button variant="outline" onClick={handleEstimateGas} isDisabled={wrongNetwork || publishing}>Estimate network fee</Button>
-                      {estimate ? (
-                        <Stat>
-                          <StatLabel>Estimated network fee</StatLabel>
-                          <StatNumber>{formatWei(estimate.fee)} ETH</StatNumber>
-                          <Text fontSize="sm">Wallet balance: {formatWei(estimate.balance)} ETH</Text>
-                          {BigInt(estimate.balance) < BigInt(estimate.fee) ? (
-                            <Text color="red.500" fontSize="sm">Insufficient Sepolia ETH. Drafts and review are free; only publication requires gas.</Text>
-                          ) : null}
-                        </Stat>
-                      ) : null}
-                      <Button
-                        colorScheme="teal"
-                        onClick={handlePublish}
-                        isLoading={publishing}
-                        isDisabled={wrongNetwork || !estimate || BigInt(estimate.balance) < BigInt(estimate.fee)}
-                      >
-                        Publish on Sepolia
-                      </Button>
-                    </Stack>
-                  )}
+                  <Button
+                    colorScheme="teal"
+                    onClick={handlePublish}
+                    isLoading={publishing}
+                    alignSelf="flex-start"
+                  >
+                    Publish on Sepolia
+                  </Button>
                 </VStack>
               ) : null}
               {campaign.status === "published" && campaign.contractAddress ? (
-                <HStack>
+                <HStack wrap="wrap">
                   <NextLink href={`/campaign/${campaign.contractAddress}`} passHref>
                     <Button as="a" colorScheme="teal" variant="outline">View public campaign</Button>
+                  </NextLink>
+                  <NextLink href="/" passHref>
+                    <Button as="a" colorScheme="teal">View home page</Button>
                   </NextLink>
                   <NextLink href={`/campaign/${campaign.contractAddress}/requests`} passHref>
                     <Button as="a" colorScheme="teal" variant="ghost">Withdrawal requests</Button>
@@ -615,6 +570,13 @@ function CreatorCampaignDetailContent() {
 
                     {withdrawals.legacy ? (
                       <Alert status="info"><AlertIcon /><AlertDescription>This campaign uses the original supporter-approval flow.</AlertDescription></Alert>
+                    ) : isRelayerManaged ? (
+                      <Alert status="info">
+                        <AlertIcon />
+                        <AlertDescription>
+                          This campaign is managed by the platform. Create requests as the campaign creator, and after admin approval withdraw funds here — no wallet connection is needed.
+                        </AlertDescription>
+                      </Alert>
                     ) : !isConnected ? (
                       <Alert status="warning">
                         <AlertIcon />
@@ -666,7 +628,7 @@ function CreatorCampaignDetailContent() {
                                         colorScheme="green"
                                         onClick={() => handleFinalizeWithdrawal(request.index)}
                                         isLoading={withdrawalAction === String(request.index)}
-                                        isDisabled={!isManager || withdrawalAction !== ""}
+                                        isDisabled={(isRelayerManaged ? false : !isManager) || withdrawalAction !== ""}
                                       >
                                         Withdraw funds
                                       </Button>

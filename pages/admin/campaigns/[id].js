@@ -29,6 +29,7 @@ import {
   Thead,
   Tr,
   useColorModeValue,
+  useToast,
   VStack,
 } from "@chakra-ui/react";
 import NextLink from "next/link";
@@ -81,12 +82,15 @@ function AdminCampaignDetailContent() {
   const [error, setError] = useState("");
   const [notes, setNotes] = useState("");
   const [actionLoading, setActionLoading] = useState("");
+  const [publishing, setPublishing] = useState(false);
+  const [platformRelayerAddress, setPlatformRelayerAddress] = useState("");
   const [withdrawals, setWithdrawals] = useState(null);
   const [withdrawalLoading, setWithdrawalLoading] = useState(false);
   const [withdrawalError, setWithdrawalError] = useState("");
   const [withdrawalAction, setWithdrawalAction] = useState("");
   const [connecting, setConnecting] = useState(false);
   const wallet = useWallet();
+  const toast = useToast();
   const pageBg = useColorModeValue("gray.50", "gray.900");
   const panelBg = useColorModeValue("white", "gray.800");
   const muted = useColorModeValue("gray.600", "gray.300");
@@ -102,6 +106,7 @@ function AdminCampaignDetailContent() {
       return;
     }
     setData(result);
+    setPlatformRelayerAddress(result.platformRelayerAddress || "");
     setLoading(false);
   };
 
@@ -147,9 +152,85 @@ function AdminCampaignDetailContent() {
     }
   };
 
+  const isRelayerManaged = Boolean(
+    withdrawals?.manager &&
+      withdrawals?.platformAdmin &&
+      platformRelayerAddress &&
+      withdrawals.manager.toLowerCase() === platformRelayerAddress.toLowerCase() &&
+      withdrawals.platformAdmin.toLowerCase() === platformRelayerAddress.toLowerCase()
+  );
+
+  const handlePublish = async () => {
+    setPublishing(true);
+    setError("");
+    try {
+      const response = await authFetch(`/api/admin/campaigns/${id}/publish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Could not publish campaign.");
+      }
+      toast({
+        title: "Campaign published on Sepolia",
+        description: "The campaign is now visible on the home page.",
+        status: "success",
+        duration: 5000,
+        isClosable: true,
+      });
+      await load();
+    } catch (publishError) {
+      setError(publishError.message || "Could not publish campaign.");
+    } finally {
+      setPublishing(false);
+    }
+  };
+
   const handleWithdrawal = async (index, action) => {
     const campaignAddress = data?.campaign?.contractAddress;
     if (!campaignAddress) return;
+
+    if (isRelayerManaged) {
+      setWithdrawalAction(`${index}:${action}`);
+      setWithdrawalError("");
+      try {
+        const response = await authFetch("/api/campaign-withdrawals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            campaignAddress,
+            action,
+            index,
+          }),
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.error || "The withdrawal action failed.");
+        }
+        toast({
+          title:
+            action === "approve"
+              ? "Withdrawal approved"
+              : action === "reject"
+              ? "Withdrawal rejected"
+              : "Funds withdrawn",
+          status: "success",
+          duration: 4000,
+          isClosable: true,
+        });
+        await loadWithdrawals(campaignAddress);
+      } catch (transactionError) {
+        setWithdrawalError(
+          transactionError.message || "The withdrawal action failed."
+        );
+      } finally {
+        setWithdrawalAction("");
+      }
+      return;
+    }
+
     if (wallet.status !== "connected" || !wallet.account) {
       setWithdrawalError("Connect the platform admin wallet first.");
       return;
@@ -191,6 +272,23 @@ function AdminCampaignDetailContent() {
       setError(result.error || "Review action failed.");
       return;
     }
+    if (result.publishWarning) {
+      toast({
+        title: "Approved, but publication needs attention",
+        description: result.publishWarning,
+        status: "warning",
+        duration: 9000,
+        isClosable: true,
+      });
+    } else if (action === "approve") {
+      toast({
+        title: "Campaign approved and published",
+        description: "It is now visible on the home page.",
+        status: "success",
+        duration: 5000,
+        isClosable: true,
+      });
+    }
     await load();
     setNotes("");
   };
@@ -214,13 +312,15 @@ function AdminCampaignDetailContent() {
   const { campaign, creator, documents, donations, reviewEvents } = data;
   const isConnected = wallet.status === "connected" && Boolean(wallet.account);
   const isPlatformAdmin =
-    isConnected &&
-    withdrawals?.platformAdmin &&
-    wallet.account.toLowerCase() === withdrawals.platformAdmin.toLowerCase();
+    isRelayerManaged ||
+    (isConnected &&
+      withdrawals?.platformAdmin &&
+      wallet.account.toLowerCase() === withdrawals.platformAdmin.toLowerCase());
   const isManager =
-    isConnected &&
-    withdrawals?.manager &&
-    wallet.account.toLowerCase() === withdrawals.manager.toLowerCase();
+    isRelayerManaged ||
+    (isConnected &&
+      withdrawals?.manager &&
+      wallet.account.toLowerCase() === withdrawals.manager.toLowerCase());
 
   return (
     <Box minH="100vh" bg={pageBg}>
@@ -313,7 +413,23 @@ function AdminCampaignDetailContent() {
                     <Button colorScheme="yellow" onClick={() => review("request_info")} isLoading={actionLoading === "request_info"} isDisabled={actionLoading !== ""}>Request more info</Button>
                     <Button colorScheme="red" onClick={() => review("reject")} isLoading={actionLoading === "reject"} isDisabled={actionLoading !== ""}>Reject</Button>
                   </HStack>
+                  <Text fontSize="sm" color={muted}>Approving publishes the campaign on Sepolia automatically and makes it visible on the home page.</Text>
                 </>
+              ) : campaign.status === "approved" ? (
+                <Stack spacing={3}>
+                  <Text color={muted}>
+                    This campaign is approved. Publish it on Sepolia to make it
+                    visible on the home page and accept donations.
+                  </Text>
+                  <Button
+                    colorScheme="teal"
+                    onClick={handlePublish}
+                    isLoading={publishing}
+                    alignSelf="flex-start"
+                  >
+                    Publish on Sepolia
+                  </Button>
+                </Stack>
               ) : (
                 <Text color={muted}>This campaign is not awaiting review (current status: {campaign.status}).</Text>
               )}
@@ -355,6 +471,13 @@ function AdminCampaignDetailContent() {
 
                     {withdrawals.legacy ? (
                       <Alert status="info"><AlertIcon /><AlertDescription>This legacy campaign uses supporter approvals instead of platform admin approval.</AlertDescription></Alert>
+                    ) : isRelayerManaged ? (
+                      <Alert status="success">
+                        <AlertIcon />
+                        <AlertDescription>
+                          This campaign is platform-managed. Approve or reject requests below with your admin account — no wallet connection is needed.
+                        </AlertDescription>
+                      </Alert>
                     ) : !isConnected ? (
                       <Alert status="warning">
                         <AlertIcon />
