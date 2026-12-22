@@ -31,8 +31,8 @@ export default async function handler(req, res) {
     res.status(404).json({ error: "Campaign not found." });
     return;
   }
-  if (campaign.status !== "pending_review") {
-    res.status(400).json({ error: "Only campaigns awaiting review can be reviewed." });
+  if (campaign.status !== "pending_review" && campaign.status !== "draft") {
+    res.status(400).json({ error: "Only campaigns awaiting review or drafts can be reviewed." });
     return;
   }
 
@@ -43,6 +43,7 @@ export default async function handler(req, res) {
     reviewed_at: now,
     updated_at: now,
   };
+  if (!campaign.submitted_at) updates.submitted_at = now;
 
   let reviewAction = "";
   if (action === "approve") {

@@ -68,20 +68,30 @@ const zeroSummary = {
 };
 
 const isEthereumAddress = (value) => /^0x[a-fA-F0-9]{40}$/.test(value || "");
+const isUuid = (value) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value || "");
+
+const PUBLIC_CAMPAIGN_STATUSES = ["approved", "published"];
 
 async function getSupabaseCampaign(campaignId) {
-  if (!supabaseAdmin) return null;
+  if (!supabaseAdmin || !campaignId) return null;
 
-  const { data: byAddress, error: addressError } = await supabaseAdmin
+  let query = supabaseAdmin
     .from("campaign_metadata")
     .select("*")
-    .eq("contract_address", campaignId)
-    .eq("status", "published")
-    .maybeSingle();
+    .in("status", PUBLIC_CAMPAIGN_STATUSES);
 
-  if (byAddress) return byAddress;
-  if (addressError && addressError.code !== "PGRST116") throw addressError;
-  return null;
+  if (isEthereumAddress(campaignId)) {
+    query = query.eq("contract_address", campaignId);
+  } else if (isUuid(campaignId)) {
+    query = query.eq("id", campaignId);
+  } else {
+    return null;
+  }
+
+  const { data, error } = await query.maybeSingle();
+  if (error && error.code !== "PGRST116") throw error;
+  return data || null;
 }
 
 async function getSupabaseChildren(campaignId) {
@@ -128,8 +138,12 @@ export async function getServerSideProps({ params }) {
     donations: [],
     proofs: [],
   }));
+  const isPublishedOnChain = supabaseCampaign
+    ? supabaseCampaign.status === "published" &&
+      isEthereumAddress(supabaseCampaign.contract_address)
+    : isEthereumAddress(campaignId);
 
-  if (isBlockchainConfigured && isEthereumAddress(effectiveAddress)) {
+  if (isPublishedOnChain && isBlockchainConfigured && isEthereumAddress(effectiveAddress)) {
     try {
       const campaign = Campaign(effectiveAddress);
       const summary = await campaign.methods.getSummary().call();
@@ -150,6 +164,8 @@ export async function getServerSideProps({ params }) {
           ETHPrice,
           loadError: "",
           isSupabaseCampaign: Boolean(supabaseCampaign),
+          isPublishedOnChain: true,
+          campaignStatus: supabaseCampaign?.status || "published",
           initialDonations: children.donations.map(serializeDonation),
           initialProofs: children.proofs.map(serializeProof),
         },
@@ -157,6 +173,33 @@ export async function getServerSideProps({ params }) {
     } catch (error) {
       console.log("Blockchain campaign load failed:", error.message);
     }
+  }
+
+  if (supabaseCampaign) {
+    return {
+      props: {
+        id: campaignId,
+        effectiveAddress,
+        minimumContribution: supabaseCampaign.minimum_contribution_wei || "0",
+        balance: "0",
+        requestsCount: "0",
+        approversCount: "0",
+        manager: supabaseCampaign.creator_address || "",
+        name: supabaseCampaign.name || "",
+        description: supabaseCampaign.description || "",
+        image: supabaseCampaign.image_url || "",
+        target: supabaseCampaign.target_wei || "0",
+        ETHPrice,
+        loadError: isPublishedOnChain
+          ? "This campaign's on-chain details could not be loaded right now. Showing saved campaign metadata."
+          : "",
+        isSupabaseCampaign: true,
+        isPublishedOnChain,
+        campaignStatus: supabaseCampaign.status,
+        initialDonations: children.donations.map(serializeDonation),
+        initialProofs: children.proofs.map(serializeProof),
+      },
+    };
   }
 
   return {
@@ -168,6 +211,8 @@ export async function getServerSideProps({ params }) {
       loadError:
         "This campaign could not be loaded from the configured Ethereum network.",
       isSupabaseCampaign: Boolean(supabaseCampaign),
+      isPublishedOnChain: false,
+      campaignStatus: null,
       initialDonations: children.donations.map(serializeDonation),
       initialProofs: children.proofs.map(serializeProof),
     },
@@ -250,6 +295,8 @@ export default function CampaignSingle(props) {
     ETHPrice,
     loadError,
     isSupabaseCampaign,
+    isPublishedOnChain = false,
+    campaignStatus = null,
     initialDonations,
     initialProofs,
   } = props;
@@ -464,6 +511,15 @@ export default function CampaignSingle(props) {
             </Alert>
           ) : null}
 
+          {isSupabaseCampaign && !isPublishedOnChain && campaignStatus === "approved" ? (
+            <Alert status="info" mt={5} rounded="md">
+              <AlertIcon />
+              <AlertDescription>
+                This campaign has been approved by the admin and is awaiting on-chain publication. Donations will be enabled once the creator publishes it on Sepolia.
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           {isSubmitted ? (
             <Alert status="success" mb={5} rounded="md">
               <AlertIcon />
@@ -559,6 +615,14 @@ export default function CampaignSingle(props) {
                 <Heading as="h2" size="md" mb={4}>
                   Donate
                 </Heading>
+                {!isEthereumAddress(effectiveAddress) || !isPublishedOnChain ? (
+                  <Alert status="warning" rounded="md">
+                    <AlertIcon />
+                    <AlertDescription>
+                      Donations are not available until this campaign is published on-chain.
+                    </AlertDescription>
+                  </Alert>
+                ) : (
                 <form onSubmit={donationForm.handleSubmit(onDonate)}>
                   <Stack spacing={4}>
                     <FormControl id="value" isRequired>
@@ -617,6 +681,7 @@ export default function CampaignSingle(props) {
                     )}
                   </Stack>
                 </form>
+                )}
               </Box>
 
               <CampaignAssistant campaignAddress={effectiveAddress} />
@@ -682,11 +747,13 @@ export default function CampaignSingle(props) {
                       released.
                     </Text>
                   </Box>
-                  <NextLink href={`/campaign/${effectiveAddress}/requests`}>
-                    <Button colorScheme="teal" variant="outline">
-                      View requests
-                    </Button>
-                  </NextLink>
+                  {isEthereumAddress(effectiveAddress) ? (
+                    <NextLink href={`/campaign/${effectiveAddress}/requests`}>
+                      <Button colorScheme="teal" variant="outline">
+                        View requests
+                      </Button>
+                    </NextLink>
+                  ) : null}
                 </Flex>
               </Box>
             </Stack>

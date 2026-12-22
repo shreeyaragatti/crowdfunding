@@ -28,6 +28,8 @@ function AdminDashboardContent() {
   const [withdrawalError, setWithdrawalError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [approvingId, setApprovingId] = useState("");
   const pageBg = useColorModeValue("gray.50", "gray.900");
   const panelBg = useColorModeValue("white", "gray.800");
   const muted = useColorModeValue("gray.600", "gray.300");
@@ -78,6 +80,42 @@ function AdminDashboardContent() {
       }))
   );
 
+  const approveCampaign = async (campaignId) => {
+    setApprovingId(campaignId);
+    setActionError("");
+    try {
+      const response = await authFetch(`/api/admin/campaigns/${campaignId}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "approve", notes: "" }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setActionError(result.error || "Could not approve campaign.");
+        return;
+      }
+      setData((current) => {
+        if (!current) return current;
+        const campaigns = (current.campaigns || []).map((campaign) =>
+          campaign.id === campaignId ? { ...campaign, status: "approved" } : campaign
+        );
+        return {
+          ...current,
+          campaigns,
+          stats: {
+            ...current.stats,
+            pendingReview: campaigns.filter((campaign) => campaign.status === "pending_review").length,
+            approved: campaigns.filter((campaign) => campaign.status === "approved").length,
+          },
+        };
+      });
+    } catch (approveError) {
+      setActionError(approveError.message || "Could not approve campaign.");
+    } finally {
+      setApprovingId("");
+    }
+  };
+
   if (loading) {
     return (
       <Box minH="60vh" display="flex" alignItems="center" justifyContent="center">
@@ -95,6 +133,7 @@ function AdminDashboardContent() {
         <VStack spacing={6} align="stretch">
           <Heading as="h1" size="xl">Admin Dashboard</Heading>
           {error ? <Text color="red.500">{error}</Text> : null}
+          {actionError ? <Text color="red.500">{actionError}</Text> : null}
 
           <SimpleGrid columns={{ base: 2, md: 4 }} spacing={4}>
             <Stat bg={panelBg} p={4} rounded="lg" boxShadow="sm"><StatLabel>Creators</StatLabel><StatNumber>{stats.creators || 0}</StatNumber></Stat>
@@ -139,9 +178,22 @@ function AdminDashboardContent() {
                     <Td>{formatWei(campaign.donationTotalWei)} ETH</Td>
                     <Td>{campaign.donorCount}</Td>
                     <Td>
-                      <NextLink href={`/admin/campaigns/${campaign.id}`} passHref>
-                        <Button as="a" size="sm" colorScheme="teal" variant="outline">Review</Button>
-                      </NextLink>
+                      <HStack spacing={2}>
+                        <NextLink href={`/admin/campaigns/${campaign.id}`} passHref>
+                          <Button as="a" size="sm" colorScheme="teal" variant="outline">Review</Button>
+                        </NextLink>
+                        {campaign.status === "pending_review" ? (
+                          <Button
+                            size="sm"
+                            colorScheme="green"
+                            onClick={() => approveCampaign(campaign.id)}
+                            isLoading={approvingId === campaign.id}
+                            isDisabled={approvingId !== ""}
+                          >
+                            Approve
+                          </Button>
+                        ) : null}
+                      </HStack>
                     </Td>
                   </Tr>
                 ))}

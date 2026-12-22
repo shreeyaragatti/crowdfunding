@@ -91,6 +91,7 @@ function CampaignCardWrapper({
   ethPrice,
   proofCount = 0,
   donorCount = 0,
+  status = "published",
 }) {
   return (
     <CampaignCard
@@ -104,6 +105,7 @@ function CampaignCardWrapper({
       ethPrice={ethPrice}
       proofCount={proofCount}
       donorCount={donorCount}
+      status={status}
     />
   );
 }
@@ -239,6 +241,7 @@ export default function Home({ initialCampaigns, loadError }) {
                       ethPrice={ethPrice}
                       proofCount={campaign.proofCount || 0}
                       donorCount={Number(campaign.approversCount) || 0}
+                      status={campaign.status}
                     />
                   </div>
                 );
