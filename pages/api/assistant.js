@@ -177,7 +177,7 @@ async function getAssistantContext(campaignAddress) {
   const campaignQuery = supabaseAdmin
     .from("campaign_metadata")
     .select("*")
-    .in("status", ["published"])
+    .in("status", ["approved", "published"])
     .order("created_at", { ascending: false })
     .limit(50);
 
@@ -194,7 +194,8 @@ async function getAssistantContext(campaignAddress) {
     .limit(12);
 
   if (campaignAddress) {
-    campaignQuery.eq("contract_address", campaignAddress);
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(campaignAddress);
+    campaignQuery.eq(isUuid ? "id" : "contract_address", campaignAddress);
     proofQuery.eq("campaign_address", campaignAddress);
     donationQuery.eq("campaign_address", campaignAddress);
   }

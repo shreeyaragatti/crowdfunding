@@ -28,11 +28,12 @@ async function handleGet(req, res) {
     let query = supabase
       .from("campaign_metadata")
       .select("*")
-      .eq("status", "published")
-      .not("contract_address", "is", null);
+      .in("status", ["approved", "published"]);
 
     if (req.query.id) {
-      query = query.eq("contract_address", String(req.query.id)).maybeSingle();
+      const value = String(req.query.id);
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+      query = query.eq(isUuid ? "id" : "contract_address", value).maybeSingle();
     } else {
       query = query.order("created_at", { ascending: false });
     }

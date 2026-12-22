@@ -294,8 +294,16 @@ function AdminCampaignDetailContent() {
           <Box bg={panelBg} p={6} rounded="lg" boxShadow="md">
             <Heading size="md" mb={4}>Admin review</Heading>
             <Stack spacing={4}>
-              {campaign.status === "pending_review" ? (
+              {["pending_review", "draft"].includes(campaign.status) ? (
                 <>
+                  {campaign.status === "draft" ? (
+                    <Alert status="warning">
+                      <AlertIcon />
+                      <AlertDescription>
+                        This campaign is still a draft and has not been submitted by its creator. You can still approve it as an admin override.
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
                   <FormControl>
                     <FormLabel>Review notes / rejection reason</FormLabel>
                     <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Explain what is missing, why it is approved, or why it is rejected." />

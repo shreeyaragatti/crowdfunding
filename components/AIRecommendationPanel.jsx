@@ -303,6 +303,7 @@ export default function AIRecommendationPanel({
                   ethPrice={0}
                   proofCount={campaign.proofCount || 0}
                   donorCount={campaign.donorCount || 0}
+                  status={campaign.status}
                 />
               ))}
             </SimpleGrid>

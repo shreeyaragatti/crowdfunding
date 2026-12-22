@@ -43,6 +43,7 @@ export default function CampaignCard({
   ethPrice,
   proofCount = 0,
   donorCount = 0,
+  status = "published",
 }) {
   const bgColor = useColorModeValue("white", "gray.800");
   const progressColor = "teal";
@@ -107,7 +108,7 @@ export default function CampaignCard({
             fontSize="xs"
             fontWeight="bold"
           >
-            📱 Live
+            {status === "published" ? "📱 Live" : "Approved"}
           </Badge>
 
           {/* Proof indicator */}
