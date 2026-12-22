@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Head from "next/head";
 import NextLink from "next/link";
-import { useWallet } from "use-wallet";
+import { useWallet } from "../../../../lib/walletContext";
 import {
   Alert,
   AlertDescription,

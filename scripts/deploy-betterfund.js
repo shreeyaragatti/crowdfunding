@@ -24,7 +24,7 @@ async function main() {
     process.env.NEXT_PUBLIC_OWNER_ADDRESS ||
     deployer.address;
 
-  if (!ethers.utils.isAddress(platformAdmin)) {
+  if (!ethers.isAddress(platformAdmin)) {
     throw new Error(
       "PLATFORM_ADMIN_ADDRESS / NEXT_PUBLIC_OWNER_ADDRESS must be a valid Ethereum address."
     );
@@ -36,9 +36,10 @@ async function main() {
 
   const CampaignFactory = await ethers.getContractFactory("CampaignFactory");
   const factory = await CampaignFactory.deploy(platformAdmin);
-  await factory.deployed();
+  await factory.waitForDeployment();
+  const factoryAddress = await factory.getAddress();
 
-  console.log(`CampaignFactory deployed: ${factory.address}`);
+  console.log(`CampaignFactory deployed: ${factoryAddress}`);
 
   const envPath = getEnvPath();
   const currentEnv = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
@@ -46,9 +47,9 @@ async function main() {
   const nextEnv = currentEnv.match(/^NEXT_PUBLIC_FACTORY_ADDRESS=/m)
     ? currentEnv.replace(
         /^NEXT_PUBLIC_FACTORY_ADDRESS=.*/m,
-        `NEXT_PUBLIC_FACTORY_ADDRESS=${factory.address}`
+        `NEXT_PUBLIC_FACTORY_ADDRESS=${factoryAddress}`
       )
-    : `${currentEnv.trimEnd()}\nNEXT_PUBLIC_FACTORY_ADDRESS=${factory.address}\n`;
+    : `${currentEnv.trimEnd()}\nNEXT_PUBLIC_FACTORY_ADDRESS=${factoryAddress}\n`;
 
   fs.writeFileSync(envPath, nextEnv);
 

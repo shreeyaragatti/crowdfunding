@@ -1,13 +1,11 @@
 import "../styles/globals.css";
 import { ChakraProvider, extendTheme } from "@chakra-ui/react";
-import { UseWalletProvider } from "use-wallet";
 import NavBar from "../components/Navbar";
 import Footer from "../components/Footer";
-import WalletAutoConnect from "../components/WalletAutoConnect";
 import FloatingChatWidget from "../components/FloatingChatWidget";
+import { WalletProvider } from "../lib/walletContext";
 import { AuthProvider } from "../lib/authContext";
 import "@fontsource/space-grotesk";
-import chainConfig from "../lib/blockchainConfig";
 
 const theme = extendTheme({
   fonts: {
@@ -21,22 +19,14 @@ function MyApp({ Component, pageProps }) {
     <>
       {" "}
       <ChakraProvider theme={theme}>
-        <UseWalletProvider
-          chainId={chainConfig.chainId}
-          connectors={{
-            walletconnect: {
-              rpcUrl: chainConfig.rpcUrl,
-            },
-          }}
-        >
+        <WalletProvider>
           <AuthProvider>
-            <WalletAutoConnect />
             <NavBar />
             <Component {...pageProps} />
             <Footer />
             <FloatingChatWidget />
           </AuthProvider>
-        </UseWalletProvider>
+        </WalletProvider>
       </ChakraProvider>
     </>
   );

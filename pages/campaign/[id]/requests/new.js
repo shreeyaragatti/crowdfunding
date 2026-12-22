@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import Head from "next/head";
 import NextLink from "next/link";
 import { useRouter } from "next/router";
-import { useWallet } from "use-wallet";
+import { useWallet } from "../../../../lib/walletContext";
 import { useForm } from "react-hook-form";
 import {
   Alert,

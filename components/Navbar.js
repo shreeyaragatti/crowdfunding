@@ -16,7 +16,7 @@ import {
   Badge,
   useToast,
 } from "@chakra-ui/react";
-import { useWallet } from "use-wallet";
+import { useWallet } from "../lib/walletContext";
 import { useAuth } from "../lib/authContext";
 
 import NextLink from "next/link";

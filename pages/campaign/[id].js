@@ -1,6 +1,6 @@
 import Head from "next/head";
 import { useEffect, useMemo, useState } from "react";
-import { useWallet } from "use-wallet";
+import { useWallet } from "../../lib/walletContext";
 import { useForm } from "react-hook-form";
 import { useWindowSize } from "react-use";
 import {

@@ -1,4 +1,4 @@
-require("@nomiclabs/hardhat-ethers");
+require("@nomicfoundation/hardhat-ethers");
 require("dotenv").config({ path: ".env" });
 require("dotenv").config({ path: ".env.local" });
 

@@ -33,7 +33,7 @@ import {
   VStack,
 } from "@chakra-ui/react";
 import NextLink from "next/link";
-import { useWallet } from "use-wallet";
+import { useWallet } from "../../../lib/walletContext";
 import { authFetch } from "../../../lib/authContext";
 import Campaign from "../../../smart-contract/campaign";
 import {

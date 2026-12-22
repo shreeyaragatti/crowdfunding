@@ -4,17 +4,17 @@ const { ethers } = require("hardhat");
 async function deployFactory(admin) {
   const CampaignFactory = await ethers.getContractFactory("CampaignFactory");
   const factory = await CampaignFactory.deploy(admin);
-  await factory.deployed();
+  await factory.waitForDeployment();
   return factory;
 }
 
 async function createCampaign(factory, creator, overrides = {}) {
   await factory.connect(creator).createCampaign(
-    overrides.minimum || ethers.utils.parseEther("0.01"),
+    overrides.minimum || ethers.parseEther("0.01"),
     overrides.name || "Medical Fund",
     overrides.description || "Raising funds transparently",
     overrides.image || "https://example.com/image.png",
-    overrides.target || ethers.utils.parseEther("1")
+    overrides.target || ethers.parseEther("1")
   );
 
   const campaigns = await factory.getDeployedCampaigns();
@@ -40,10 +40,10 @@ describe("CampaignFactory", function () {
 
     const summary = await campaign.getSummary();
 
-    expect(summary[0].eq(ethers.utils.parseEther("0.01"))).to.equal(true);
+    expect(summary[0]).to.equal(ethers.parseEther("0.01"));
     expect(summary[4]).to.equal(creator.address);
     expect(summary[5]).to.equal("Medical Fund");
-    expect(summary[8].eq(ethers.utils.parseEther("1"))).to.equal(true);
+    expect(summary[8]).to.equal(ethers.parseEther("1"));
     expect(await campaign.platformAdmin()).to.equal(admin.address);
   });
 });
@@ -55,17 +55,17 @@ describe("Campaign", function () {
     const campaign = await createCampaign(factory, creator);
 
     await campaign.connect(contributor).contribute({
-      value: ethers.utils.parseEther("0.01"),
+      value: ethers.parseEther("0.01"),
     });
 
     await expectRevert(
       campaign.connect(contributor).contribute({
-        value: ethers.utils.parseEther("0.001"),
+        value: ethers.parseEther("0.001"),
       }),
       "Contribution must meet the minimum"
     );
 
-    expect((await campaign.approversCount()).eq(1)).to.equal(true);
+    expect(await campaign.approversCount()).to.equal(1n);
   });
 
   it("only lets the platform admin approve withdrawal requests", async function () {
@@ -74,14 +74,14 @@ describe("Campaign", function () {
     const campaign = await createCampaign(factory, creator);
 
     await campaign.connect(contributor).contribute({
-      value: ethers.utils.parseEther("0.2"),
+      value: ethers.parseEther("0.2"),
     });
 
     await campaign
       .connect(creator)
       .createRequest(
         "Buy books",
-        ethers.utils.parseEther("0.1"),
+        ethers.parseEther("0.1"),
         contributor.address
       );
 
@@ -101,20 +101,21 @@ describe("Campaign", function () {
     const campaign = await createCampaign(factory, creator);
 
     await campaign.connect(contributor).contribute({
-      value: ethers.utils.parseEther("0.2"),
+      value: ethers.parseEther("0.2"),
     });
 
     await campaign
       .connect(creator)
       .createRequest(
         "Buy books",
-        ethers.utils.parseEther("0.1"),
+        ethers.parseEther("0.1"),
         recipient.address
       );
     await campaign.connect(admin).approveRequestAsAdmin(0);
 
+    const campaignAddress = await campaign.getAddress();
     const campaignBalanceBefore = await ethers.provider.getBalance(
-      campaign.address
+      campaignAddress
     );
     const recipientBalanceBefore = await ethers.provider.getBalance(
       recipient.address
@@ -123,21 +124,19 @@ describe("Campaign", function () {
     await campaign.connect(creator).finalizeRequest(0);
 
     const campaignBalanceAfter = await ethers.provider.getBalance(
-      campaign.address
+      campaignAddress
     );
     const recipientBalanceAfter = await ethers.provider.getBalance(
       recipient.address
     );
 
     expect(
-      campaignBalanceAfter.eq(
-        campaignBalanceBefore.sub(ethers.utils.parseEther("0.1"))
-      )
+      campaignBalanceAfter ===
+        campaignBalanceBefore - ethers.parseEther("0.1")
     ).to.equal(true);
     expect(
-      recipientBalanceAfter.eq(
-        recipientBalanceBefore.add(ethers.utils.parseEther("0.1"))
-      )
+      recipientBalanceAfter ===
+        recipientBalanceBefore + ethers.parseEther("0.1")
     ).to.equal(true);
   });
 
@@ -147,14 +146,14 @@ describe("Campaign", function () {
     const campaign = await createCampaign(factory, creator);
 
     await campaign.connect(contributor).contribute({
-      value: ethers.utils.parseEther("0.2"),
+      value: ethers.parseEther("0.2"),
     });
 
     await campaign
       .connect(creator)
       .createRequest(
         "Buy books",
-        ethers.utils.parseEther("0.1"),
+        ethers.parseEther("0.1"),
         recipient.address
       );
 
@@ -172,7 +171,7 @@ describe("Campaign", function () {
     const campaign = await createCampaign(factory, creator);
 
     await campaign.connect(contributor).contribute({
-      value: ethers.utils.parseEther("0.2"),
+      value: ethers.parseEther("0.2"),
     });
 
     await expectRevert(
@@ -180,7 +179,7 @@ describe("Campaign", function () {
         .connect(contributor)
         .createRequest(
           "Unauthorized",
-          ethers.utils.parseEther("0.1"),
+          ethers.parseEther("0.1"),
           contributor.address
         ),
       "Only the campaign manager can do this"

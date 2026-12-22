@@ -1,4 +1,3 @@
-import { ethers } from "ethers";
 import supabaseAdmin from "../../lib/supabaseAdmin";
 import { getAuthContext } from "../../lib/authServer";
 import {
@@ -111,7 +110,7 @@ export default async function handler(req, res) {
         return;
       }
       const balance = await wallet.provider.getBalance(campaign.contract_address);
-      if (ethers.BigNumber.from(amountWei).gt(balance)) {
+      if (BigInt(amountWei) > balance) {
         res.status(400).json({ error: "The withdrawal amount cannot exceed the campaign balance." });
         return;
       }
@@ -136,7 +135,7 @@ export default async function handler(req, res) {
     }
 
     const receipt = await transaction.wait(1);
-    res.status(200).json({ transactionHash: receipt.transactionHash });
+    res.status(200).json({ transactionHash: receipt.hash || receipt.transactionHash });
   } catch (transactionError) {
     const message = sanitizeTransactionError(transactionError);
     console.error("Platform withdrawal action failed:", message);
