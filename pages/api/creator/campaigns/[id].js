@@ -1,7 +1,8 @@
 import supabaseAdmin from "../../../../lib/supabaseAdmin";
 import { requireCreator, requireAdmin } from "../../../../lib/authServer";
-import { serializeCampaign, serializeDonation } from "../../../../lib/campaignSerializers";
+import { serializeCampaign } from "../../../../lib/campaignSerializers";
 import { getPlatformRelayerAddress } from "../../../../lib/platformRelayer";
+import { getCampaignDonations } from "../../../../lib/campaignDonations";
 
 async function getCampaign(id) {
   const { data, error } = await supabaseAdmin
@@ -66,15 +67,10 @@ export default async function handler(req, res) {
       return;
     }
 
-    const { data: donations, error: donationError } = await supabaseAdmin
-      .from("campaign_donations")
-      .select("*")
-      .eq("campaign_address", campaign.contract_address || id)
-      .order("created_at", { ascending: false });
-    if (donationError) {
-      res.status(500).json({ error: donationError.message });
-      return;
-    }
+    const donations = await getCampaignDonations(
+      campaign.contract_address || id,
+      { campaignMetadata: campaign }
+    );
 
     const { data: events, error: eventError } = await supabaseAdmin
       .from("campaign_review_events")
@@ -89,7 +85,7 @@ export default async function handler(req, res) {
     res.status(200).json({
       campaign: serializeCampaign(campaign),
       documents: await Promise.all((documents || []).map(signDocument)),
-      donations: (donations || []).map(serializeDonation),
+      donations: donations || [],
       reviewEvents: events || [],
       platformRelayerAddress: getPlatformRelayerAddress(),
     });

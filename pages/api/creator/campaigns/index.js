@@ -1,5 +1,9 @@
 import supabaseAdmin from "../../../../lib/supabaseAdmin";
 import { requireCreator } from "../../../../lib/authServer";
+import {
+  getCampaignDonations,
+  summarizeDonations,
+} from "../../../../lib/campaignDonations";
 
 function serializeCampaign(row) {
   return {
@@ -42,22 +46,22 @@ async function getDocumentCounts(campaignIds) {
   return counts;
 }
 
-async function getDonationStats(campaignAddresses) {
+async function getDonationStats(campaigns) {
   const stats = {};
-  if (!campaignAddresses.length) return stats;
-  const { data } = await supabaseAdmin
-    .from("campaign_donations")
-    .select("campaign_address, amount_wei, donor_address")
-    .in("campaign_address", campaignAddresses);
-  for (const row of data || []) {
-    const current = stats[row.campaign_address] || {
-      totalWei: BigInt(0),
-      donors: new Set(),
-    };
-    current.totalWei += BigInt(row.amount_wei || "0");
-    current.donors.add(String(row.donor_address || "").toLowerCase());
-    stats[row.campaign_address] = current;
-  }
+  await Promise.all(
+    campaigns.map(async (campaign) => {
+      const donations = await getCampaignDonations(
+        campaign.contractAddress || campaign.id,
+        {
+          campaignMetadata: {
+            id: campaign.id,
+            contract_address: campaign.contractAddress,
+          },
+        }
+      );
+      stats[campaign.id] = summarizeDonations(donations);
+    })
+  );
   return stats;
 }
 
@@ -82,15 +86,13 @@ export default async function handler(req, res) {
 
     const campaigns = (data || []).map(serializeCampaign);
     const counts = await getDocumentCounts(campaigns.map((campaign) => campaign.id));
-    const donationStats = await getDonationStats(
-      campaigns.map((campaign) => campaign.contractAddress).filter(Boolean)
-    );
+    const donationStats = await getDonationStats(campaigns);
 
     for (const campaign of campaigns) {
       campaign.documentCount = counts[campaign.id] || 0;
-      const donation = donationStats[campaign.contractAddress];
-      campaign.donationTotalWei = donation ? donation.totalWei.toString() : "0";
-      campaign.donorCount = donation ? donation.donors.size : 0;
+      const donation = donationStats[campaign.id];
+      campaign.donationTotalWei = donation ? donation.totalWei : "0";
+      campaign.donorCount = donation ? donation.donorCount : 0;
     }
 
     res.status(200).json({ campaigns });

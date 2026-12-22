@@ -1,6 +1,6 @@
 import supabaseAdmin from "../../../../lib/supabaseAdmin";
 import { requireAdmin } from "../../../../lib/authServer";
-import { serializeDonation } from "../../../../lib/campaignSerializers";
+import { getCampaignDonations } from "../../../../lib/campaignDonations";
 import { getPlatformRelayerAddress } from "../../../../lib/platformRelayer";
 
 async function signDocument(document) {
@@ -37,17 +37,17 @@ export default async function handler(req, res) {
   const [
     { data: creator },
     { data: documents, error: documentError },
-    { data: donations, error: donationError },
+    donations,
     { data: events, error: eventError },
   ] = await Promise.all([
     supabaseAdmin.from("profiles").select("*").eq("id", campaign.creator_id).maybeSingle(),
     supabaseAdmin.from("campaign_supporting_documents").select("*").eq("campaign_id", id).order("created_at", { ascending: false }),
-    supabaseAdmin.from("campaign_donations").select("*").eq("campaign_address", campaign.contract_address || id).order("created_at", { ascending: false }),
+    getCampaignDonations(campaign.contract_address || id, { campaignMetadata: campaign }),
     supabaseAdmin.from("campaign_review_events").select("*").eq("campaign_id", id).order("created_at", { ascending: true }),
   ]);
 
-  if (documentError || donationError || eventError) {
-    res.status(500).json({ error: (documentError || donationError || eventError).message });
+  if (documentError || eventError) {
+    res.status(500).json({ error: (documentError || eventError).message });
     return;
   }
 
@@ -83,7 +83,7 @@ export default async function handler(req, res) {
     },
     creator,
     documents: signedDocuments,
-    donations: (donations || []).map(serializeDonation),
+    donations: donations || [],
     reviewEvents: events || [],
     platformRelayerAddress: getPlatformRelayerAddress(),
   });

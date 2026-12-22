@@ -1,5 +1,6 @@
 import supabaseAdmin from "../../lib/supabaseAdmin";
 import { serializeDonation } from "../../lib/campaignSerializers";
+import { getCampaignDonations } from "../../lib/campaignDonations";
 
 export default async function handler(req, res) {
   if (req.method === "GET") {
@@ -16,26 +17,15 @@ export default async function handler(req, res) {
 
 async function handleGet(req, res) {
   try {
-    if (!supabaseAdmin) {
-      res.status(200).json({ donations: [] });
-      return;
-    }
-
-    const campaignAddress = String(req.query.campaignAddress || "");
+    const campaignAddress = String(req.query.campaignAddress || "").trim();
     if (!campaignAddress) {
       res.status(400).json({ error: "campaignAddress is required." });
       return;
     }
 
-    const { data, error } = await supabaseAdmin
-      .from("campaign_donations")
-      .select("*")
-      .eq("campaign_address", campaignAddress)
-      .order("created_at", { ascending: false });
-
-    if (error) throw error;
-
-    res.status(200).json({ donations: (data || []).map(serializeDonation) });
+    const donations = await getCampaignDonations(campaignAddress);
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    res.status(200).json({ donations });
   } catch (error) {
     console.error("Donation fetch error:", error);
     res.status(500).json({ error: error.message || "Could not fetch donations." });
@@ -68,15 +58,35 @@ async function handlePost(req, res) {
       return;
     }
 
+    const normalizedTransactionHash = transactionHash
+      ? String(transactionHash).trim().toLowerCase()
+      : null;
+
+    if (normalizedTransactionHash) {
+      const { data: existing, error: existingError } = await supabaseAdmin
+        .from("campaign_donations")
+        .select("*")
+        .ilike("transaction_hash", normalizedTransactionHash)
+        .order("created_at", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (existingError && existingError.code !== "PGRST116") throw existingError;
+      if (existing) {
+        res.status(200).json({ donation: serializeDonation(existing) });
+        return;
+      }
+    }
+
     const { data, error } = await supabaseAdmin
       .from("campaign_donations")
       .insert({
-        campaign_address: campaignAddress,
-        donor_address: donorAddress,
+        campaign_address: String(campaignAddress).trim(),
+        donor_address: String(donorAddress).trim(),
         donor_name: donorName || null,
         amount_wei: String(amountWei),
         message: message || null,
-        transaction_hash: transactionHash || null,
+        transaction_hash: normalizedTransactionHash,
         source: source || "blockchain",
       })
       .select()
