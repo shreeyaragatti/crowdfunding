@@ -1,5 +1,12 @@
 import supabaseAdmin from "../../../lib/supabaseAdmin";
 import { requireAdmin } from "../../../lib/authServer";
+import { serializeDonation } from "../../../lib/campaignSerializers";
+import {
+  getOnChainCampaignDonations,
+  isEthereumAddress,
+  mergeDonations,
+  summarizeDonations,
+} from "../../../lib/campaignDonations";
 
 function serializeCampaign(row, creator, documentCount, donation) {
   return {
@@ -69,43 +76,106 @@ export default async function handler(req, res) {
   for (const document of documents || []) {
     documentCounts[document.campaign_id] = (documentCounts[document.campaign_id] || 0) + 1;
   }
-  const donationStats = {};
-  for (const donation of donations || []) {
-    const current = donationStats[donation.campaign_address] || {
-      totalWei: BigInt(0),
-      donors: new Set(),
-    };
-    current.totalWei += BigInt(donation.amount_wei || "0");
-    current.donors.add(String(donation.donor_address || "").toLowerCase());
-    donationStats[donation.campaign_address] = current;
+
+  const rawDonations = donations || [];
+  const donationsByCampaignKey = new Map();
+  for (const donation of rawDonations) {
+    const key = String(donation.campaign_address || "").toLowerCase();
+    if (!key) continue;
+    if (!donationsByCampaignKey.has(key)) {
+      donationsByCampaignKey.set(key, []);
+    }
+    donationsByCampaignKey.get(key).push(donation);
   }
 
-  const getDonationSummary = (address) => {
-    const stats = address ? donationStats[address] : null;
-    if (!stats) return null;
-    return { totalWei: stats.totalWei, donorCount: stats.donors.size };
-  };
+  const onChainDonationLists = await Promise.all(
+    (campaigns || []).map((campaign) =>
+      isEthereumAddress(campaign.contract_address)
+        ? getOnChainCampaignDonations(campaign.contract_address)
+        : Promise.resolve([])
+    )
+  );
+
+  const mergedDonationsByCampaignId = new Map();
+  const serializedDonations = [];
+  const claimedDonationKeys = new Set();
+
+  (campaigns || []).forEach((campaign, index) => {
+    const contractKey = String(campaign.contract_address || "").toLowerCase();
+    const idKey = String(campaign.id || "").toLowerCase();
+    const supabaseRows = [];
+    if (contractKey) {
+      claimedDonationKeys.add(contractKey);
+      supabaseRows.push(...(donationsByCampaignKey.get(contractKey) || []));
+    }
+    if (idKey && idKey !== contractKey) {
+      claimedDonationKeys.add(idKey);
+      supabaseRows.push(...(donationsByCampaignKey.get(idKey) || []));
+    }
+
+    const merged = mergeDonations(
+      supabaseRows.map(serializeDonation),
+      onChainDonationLists[index] || []
+    );
+    mergedDonationsByCampaignId.set(campaign.id, merged);
+
+    for (const donation of merged) {
+      serializedDonations.push({
+        id: donation.id,
+        campaignId: campaign.id,
+        campaignName: campaign.name || donation.campaignAddress,
+        donorAddress: donation.donorAddress,
+        donorName: donation.donorName,
+        amountWei: donation.amountWei,
+        message: donation.message,
+        transactionHash: donation.transactionHash,
+        source: donation.source,
+        createdAt: donation.createdAt,
+      });
+    }
+  });
+
+  for (const row of rawDonations) {
+    const key = String(row.campaign_address || "").toLowerCase();
+    if (key && claimedDonationKeys.has(key)) continue;
+    const donation = serializeDonation(row);
+    if (!donation) continue;
+    serializedDonations.push({
+      id: donation.id,
+      campaignId: null,
+      campaignName: donation.campaignAddress,
+      donorAddress: donation.donorAddress,
+      donorName: donation.donorName,
+      amountWei: donation.amountWei,
+      message: donation.message,
+      transactionHash: donation.transactionHash,
+      source: donation.source,
+      createdAt: donation.createdAt,
+    });
+  }
+
+  serializedDonations.sort(
+    (a, b) =>
+      new Date(b.createdAt || 0).getTime() -
+      new Date(a.createdAt || 0).getTime()
+  );
 
   const serializedCampaigns = (campaigns || []).map((campaign) => {
-    const stats = getDonationSummary(campaign.contract_address);
-    return serializeCampaign(campaign, creatorMap.get(campaign.creator_id), documentCounts[campaign.id], stats);
+    const summary = summarizeDonations(mergedDonationsByCampaignId.get(campaign.id) || []);
+    return serializeCampaign(campaign, creatorMap.get(campaign.creator_id), documentCounts[campaign.id], {
+      totalWei: summary.totalWei,
+      donorCount: summary.donorCount,
+    });
   });
 
-  const serializedDonations = (donations || []).map((donation) => {
-    const campaign = (campaigns || []).find((item) => item.contract_address === donation.campaign_address);
-    return {
-      id: donation.id,
-      campaignId: campaign?.id || null,
-      campaignName: campaign?.name || donation.campaign_address,
-      donorAddress: donation.donor_address,
-      donorName: donation.donor_name,
-      amountWei: donation.amount_wei,
-      message: donation.message,
-      transactionHash: donation.transaction_hash,
-      source: donation.source,
-      createdAt: donation.created_at,
-    };
-  });
+  let totalRaisedWei = BigInt(0);
+  for (const donation of serializedDonations) {
+    try {
+      totalRaisedWei += BigInt(donation.amountWei || "0");
+    } catch (error) {
+      // Ignore malformed legacy amounts.
+    }
+  }
 
   const stats = {
     creators: (creators || []).length,
@@ -116,8 +186,8 @@ export default async function handler(req, res) {
     approved: serializedCampaigns.filter((c) => c.status === "approved").length,
     published: serializedCampaigns.filter((c) => c.status === "published").length,
     rejected: serializedCampaigns.filter((c) => c.status === "rejected").length,
-    totalDonations: (donations || []).length,
-    totalRaisedWei: (donations || []).reduce((total, donation) => total + BigInt(donation.amount_wei || "0"), BigInt(0)).toString(),
+    totalDonations: serializedDonations.length,
+    totalRaisedWei: totalRaisedWei.toString(),
   };
 
   res.status(200).json({

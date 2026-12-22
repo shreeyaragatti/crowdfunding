@@ -6,6 +6,11 @@ import {
 } from "../../lib/campaignSerializers";
 import { rankCampaigns } from "../../lib/campaignRecommendations";
 import { loadHomeCampaigns } from "../../lib/campaignSummaries";
+import {
+  getOnChainCampaignDonations,
+  isEthereumAddress,
+  mergeDonations,
+} from "../../lib/campaignDonations";
 
 const fallbackReply =
   "I can help you compare campaigns, understand proof updates, and decide where to donate. No published campaigns are available yet, or live AI is not configured.";
@@ -165,12 +170,25 @@ function normalizeModelId(model) {
   return value.includes("/") ? value : `openai/${value}`;
 }
 
+async function getOnChainDonationsForCampaigns(campaigns) {
+  const lists = await Promise.all(
+    (campaigns || []).map((campaign) =>
+      isEthereumAddress(campaign.contractAddress)
+        ? getOnChainCampaignDonations(campaign.contractAddress)
+        : Promise.resolve([])
+    )
+  );
+  return lists.flat();
+}
+
 async function getAssistantContext(campaignAddress) {
   if (!supabaseAdmin) {
+    const campaigns = await loadChainCampaigns(campaignAddress);
+    const onChainDonations = await getOnChainDonationsForCampaigns(campaigns);
     return {
-      campaigns: await loadChainCampaigns(campaignAddress),
+      campaigns,
       proofs: [],
-      donations: [],
+      donations: mergeDonations([], onChainDonations).slice(0, 12),
     };
   }
 
@@ -213,10 +231,13 @@ async function getAssistantContext(campaignAddress) {
     campaigns = await loadChainCampaigns(campaignAddress);
   }
 
+  const supabaseDonations = (donationsResult.data || []).map(serializeDonation);
+  const onChainDonations = await getOnChainDonationsForCampaigns(campaigns);
+
   return {
     campaigns,
     proofs: (proofsResult.data || []).map(serializeProof),
-    donations: (donationsResult.data || []).map(serializeDonation),
+    donations: mergeDonations(supabaseDonations, onChainDonations).slice(0, 12),
   };
 }
 

@@ -45,13 +45,17 @@ import Confetti from "react-confetti";
 
 import web3 from "../../smart-contract/web3";
 import Campaign from "../../smart-contract/campaign";
-import chainConfig, { getAddressExplorerUrl, isBlockchainConfigured } from "../../lib/blockchainConfig";
+import chainConfig, {
+  getAddressExplorerUrl,
+  getTransactionExplorerUrl,
+  isBlockchainConfigured,
+} from "../../lib/blockchainConfig";
 import supabaseAdmin from "../../lib/supabaseAdmin";
 import {
   serializeCampaign,
-  serializeDonation,
   serializeProof,
 } from "../../lib/campaignSerializers";
+import { getCampaignDonations } from "../../lib/campaignDonations";
 import { connectInjectedWallet } from "../../lib/wallet";
 import CampaignAssistant from "../../components/CampaignAssistant";
 
@@ -72,6 +76,19 @@ const isUuid = (value) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value || "");
 
 const PUBLIC_CAMPAIGN_STATUSES = ["approved", "published"];
+
+function upsertDonation(list, donation) {
+  if (!donation) return list;
+  const hash = String(donation.transactionHash || "").toLowerCase();
+  if (!hash) return [donation, ...list];
+  const existingIndex = list.findIndex(
+    (item) => String(item.transactionHash || "").toLowerCase() === hash
+  );
+  if (existingIndex === -1) return [donation, ...list];
+  return list.map((item, index) =>
+    index === existingIndex ? { ...item, ...donation } : item
+  );
+}
 
 async function getSupabaseCampaign(campaignId) {
   if (!supabaseAdmin || !campaignId) return null;
@@ -94,31 +111,34 @@ async function getSupabaseCampaign(campaignId) {
   return data || null;
 }
 
-async function getSupabaseChildren(campaignId) {
-  if (!supabaseAdmin) return { donations: [], proofs: [] };
+async function getSupabaseProofs(campaignId) {
+  if (!supabaseAdmin || !campaignId) return [];
 
-  // For donations and proofs, we need to use campaign_address from the campaign record
-  // or the campaignId itself if it's a UUID
-  const [donationsResult, proofsResult] = await Promise.all([
-    supabaseAdmin
-      .from("campaign_donations")
-      .select("*")
-      .eq("campaign_address", campaignId)
-      .order("created_at", { ascending: false }),
-    supabaseAdmin
-      .from("campaign_proofs")
-      .select("*")
-      .eq("campaign_address", campaignId)
-      .order("created_at", { ascending: false }),
+  let query = supabaseAdmin.from("campaign_proofs").select("*");
+  if (isEthereumAddress(campaignId)) {
+    query = query.ilike("campaign_address", campaignId);
+  } else {
+    query = query.eq("campaign_address", campaignId);
+  }
+
+  const { data, error } = await query.order("created_at", { ascending: false });
+  if (error) throw error;
+  return data || [];
+}
+
+async function getCampaignChildren(campaignId, campaignMetadata) {
+  const [donations, proofs] = await Promise.all([
+    getCampaignDonations(campaignId, { campaignMetadata }).catch((error) => {
+      console.error("Could not load campaign donations:", error.message);
+      return [];
+    }),
+    getSupabaseProofs(campaignId).catch((error) => {
+      console.error("Could not load campaign proofs:", error.message);
+      return [];
+    }),
   ]);
 
-  if (donationsResult.error) throw donationsResult.error;
-  if (proofsResult.error) throw proofsResult.error;
-
-  return {
-    donations: donationsResult.data || [],
-    proofs: proofsResult.data || [],
-  };
+  return { donations, proofs };
 }
 
 export async function getServerSideProps({ params }) {
@@ -134,10 +154,7 @@ export async function getServerSideProps({ params }) {
 
   // Determine the effective campaign address for blockchain operations
   const effectiveAddress = supabaseCampaign?.contract_address || campaignId;
-  const children = await getSupabaseChildren(effectiveAddress).catch(() => ({
-    donations: [],
-    proofs: [],
-  }));
+  const children = await getCampaignChildren(effectiveAddress, supabaseCampaign);
   const isPublishedOnChain = supabaseCampaign
     ? supabaseCampaign.status === "published" &&
       isEthereumAddress(supabaseCampaign.contract_address)
@@ -166,7 +183,7 @@ export async function getServerSideProps({ params }) {
           isSupabaseCampaign: Boolean(supabaseCampaign),
           isPublishedOnChain: true,
           campaignStatus: supabaseCampaign?.status || "published",
-          initialDonations: children.donations.map(serializeDonation),
+          initialDonations: children.donations,
           initialProofs: children.proofs.map(serializeProof),
         },
       };
@@ -196,7 +213,7 @@ export async function getServerSideProps({ params }) {
         isSupabaseCampaign: true,
         isPublishedOnChain,
         campaignStatus: supabaseCampaign.status,
-        initialDonations: children.donations.map(serializeDonation),
+        initialDonations: children.donations,
         initialProofs: children.proofs.map(serializeProof),
       },
     };
@@ -213,7 +230,7 @@ export async function getServerSideProps({ params }) {
       isSupabaseCampaign: Boolean(supabaseCampaign),
       isPublishedOnChain: false,
       campaignStatus: null,
-      initialDonations: children.donations.map(serializeDonation),
+      initialDonations: children.donations,
       initialProofs: children.proofs.map(serializeProof),
     },
   };
@@ -323,6 +340,14 @@ export default function CampaignSingle(props) {
     if (!targetEth) return 0;
     return Math.min(100, (balanceEth / targetEth) * 100);
   }, [displayBalance, target]);
+  const donorCount = useMemo(() => {
+    const donors = new Set(
+      (donations || [])
+        .map((donation) => String(donation.donorAddress || "").toLowerCase())
+        .filter(Boolean)
+    );
+    return donors.size;
+  }, [donations]);
 
   useEffect(() => {
     setDonations(initialDonations || []);
@@ -331,7 +356,7 @@ export default function CampaignSingle(props) {
     setDisplayApproversCount(approversCount);
   }, [effectiveAddress, balance, approversCount, initialDonations, initialProofs]);
 
-  async function refreshSupabaseChildren() {
+  async function refreshSupabaseChildren(confirmedDonation = null) {
     const [donationResponse, proofResponse] = await Promise.all([
       fetch(`/api/campaign-donations?campaignAddress=${encodeURIComponent(effectiveAddress)}`),
       fetch(`/api/campaign-proofs?campaignAddress=${encodeURIComponent(effectiveAddress)}`),
@@ -340,7 +365,12 @@ export default function CampaignSingle(props) {
     const proofData = await proofResponse.json();
 
     if (donationResponse.ok) {
-      setDonations(donationData.donations || []);
+      const nextDonations = donationData.donations || [];
+      setDonations(
+        confirmedDonation
+          ? upsertDonation(nextDonations, confirmedDonation)
+          : nextDonations
+      );
     }
 
     if (proofResponse.ok) {
@@ -395,8 +425,9 @@ export default function CampaignSingle(props) {
         console.error("Could not refresh campaign summary after donation:", refreshError);
       }
 
+      let savedDonation = null;
       try {
-        await saveDonation({
+        savedDonation = await saveDonation({
           amountWei,
           donorAddress,
           donorName: data.donorName,
@@ -416,9 +447,22 @@ export default function CampaignSingle(props) {
         });
       }
 
+      const confirmedDonation = savedDonation || {
+        id: `onchain-${String(receipt.transactionHash || "").toLowerCase()}`,
+        campaignAddress: effectiveAddress,
+        donorAddress,
+        donorName: data.donorName || null,
+        amountWei: String(amountWei),
+        message: data.message || null,
+        transactionHash: receipt.transactionHash,
+        source: "blockchain",
+        createdAt: new Date().toISOString(),
+      };
+
       donationForm.reset();
       setIsSubmitted(true);
-      await refreshSupabaseChildren().catch((refreshError) => {
+      setDonations((current) => upsertDonation(current, confirmedDonation));
+      await refreshSupabaseChildren(confirmedDonation).catch((refreshError) => {
         console.error("Could not refresh donations and proofs:", refreshError);
       });
     } catch (err) {
@@ -437,6 +481,8 @@ export default function CampaignSingle(props) {
     if (!response.ok) {
       throw new Error(result.error || "Donation could not be saved.");
     }
+
+    return result.donation || null;
   }
 
   async function onProofSubmit(data) {
@@ -576,8 +622,8 @@ export default function CampaignSingle(props) {
                 />
                 <StatsCard
                   title="Recorded Donors"
-                  stat={donations.length || displayApproversCount}
-                  info="Donations recorded in Supabase and on-chain contributors."
+                  stat={donorCount || displayApproversCount}
+                  info="Unique donors recorded from on-chain contributions and Supabase donation notes."
                 />
               </SimpleGrid>
 
@@ -769,18 +815,33 @@ export default function CampaignSingle(props) {
               <Stack spacing={3}>
                 {donations.slice(0, 8).map((donation) => (
                   <Flex key={donation.id} justify="space-between" gap={3} wrap="wrap">
-                    <Text>
-                      <strong>{donation.donorName || donation.donorAddress}</strong>
-                      {donation.message ? `: ${donation.message}` : ""}
-                    </Text>
+                    <Box>
+                      <Text>
+                        <strong>{donation.donorName || donation.donorAddress}</strong>
+                        {donation.message ? `: ${donation.message}` : ""}
+                      </Text>
+                      {donation.transactionHash ? (
+                        <Link
+                          color="teal.500"
+                          fontSize="sm"
+                          href={getTransactionExplorerUrl(donation.transactionHash)}
+                          isExternal
+                        >
+                          View transaction <ExternalLinkIcon mx="1px" />
+                        </Link>
+                      ) : null}
+                    </Box>
                     <Text color={muted}>
                       {web3.utils.fromWei(donation.amountWei || "0", "ether")} ETH
+                      {donation.createdAt
+                        ? ` · ${new Date(donation.createdAt).toLocaleString()}`
+                        : ""}
                     </Text>
                   </Flex>
                 ))}
               </Stack>
             ) : (
-              <Text color={muted}>No donations have been recorded in Supabase yet.</Text>
+              <Text color={muted}>No donations have been recorded yet.</Text>
             )}
           </Box>
         </Container>
